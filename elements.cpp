@@ -42,3 +42,68 @@ QList<QRect> pageGrid(int width, int height, int count, int style) {
   }
   return boxes;
 }
+
+QList<int> Spread::stack() const {
+  QList<int> keys;
+  for (int i = 1; i <= frames.size(); i++)
+    keys << i;
+  keys << 0;
+  for (int i = 1; i <= elements.size(); i++)
+    keys << -i;
+  std::stable_sort(keys.begin(), keys.end(),
+                   [&](int a, int b) { return layer(a).z < layer(b).z; });
+  return keys;
+}
+QTransform rotation(QRect r, double angle) {
+  QTransform t;
+  auto c = QRectF(r).center();
+  t.translate(c.x(), c.y());
+  t.rotate(angle);
+  t.translate(-c.x(), -c.y());
+  return t;
+}
+// Shape in a fixed reference em to keep line breaks independent of device DPI.
+bool drawType(QPainter *p, const Element &e) {
+  auto &a = e.font;
+  QFont f(a.family.isEmpty() ? (e.type == 0 ? "Georgia" : "Segoe UI")
+                             : a.family);
+  f.setPixelSize(128);
+  f.setWeight(QFont::Weight(a.weight ? a.weight : (e.type == 0 ? 700 : 400)));
+  f.setItalic(a.italic);
+  f.setUnderline(a.underline);
+  f.setLetterSpacing(QFont::AbsoluteSpacing, 128. * a.tracking / 1000);
+  double k = e.points * 25400. / 72 / 128, w = e.rect.width() / k,
+         h = e.rect.height() / k;
+  QString str = e.text;
+  str.replace('\n', QChar::LineSeparator);
+  QTextLayout text(str, f);
+  QTextOption option;
+  option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+  option.setAlignment(QList<Qt::Alignment>{Qt::AlignLeft, Qt::AlignHCenter,
+                                           Qt::AlignRight, Qt::AlignJustify}
+                          .at(a.align));
+  text.setTextOption(option);
+  text.beginLayout();
+  double y = 0, total = 0;
+  while (true) {
+    auto l = text.createLine();
+    if (!l.isValid())
+      break;
+    l.setLineWidth(w);
+    l.setPosition({0, y});
+    total = y + l.height();
+    y += l.height() * a.leading / 100.;
+    if (y > h + 256)
+      break;
+  }
+  text.endLayout();
+  if (p) {
+    p->save();
+    p->translate(e.rect.topLeft());
+    p->scale(k, k);
+    p->setPen(e.color);
+    text.draw(p, QPointF(0, qMax(0., h - total) * a.vertical / 2));
+    p->restore();
+  }
+  return total <= h;
+}

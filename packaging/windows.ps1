@@ -25,7 +25,7 @@ $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 $folder = Join-Path $env:RUNNER_TEMP 'Omega Album QA'
 $work = Join-Path $env:RUNNER_TEMP 'Album customer files'
 New-Item -Type Directory $work | Out-Null
-Copy-Item build/wedding.ophoto "$work\sample.ophoto"
+Copy-Item build/layers.ophoto "$work\sample.ophoto"
 $original = (Get-FileHash "$work\sample.ophoto").Hash
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $env:QT_PLUGIN_PATH = $null

@@ -191,7 +191,7 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
         result.frames << f;
         continue;
       }
-      require(!f.pinned, "Unpin photos on this page first.");
+      require(!f.pinned && !f.layer.locked, "Unpin photos on this page first.");
       require(f.rect.x() >= start && f.rect.right() < start + b.width * count,
               "Choose both pages for a crossing photo.");
       original << f;
@@ -268,7 +268,23 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
   bool photo = !object && frame >= 0;
   require(!photo || !s.frames.at(frame).pinned, "Unpin the frame first.");
   QDialog d(parent);
-  QFormLayout form(&d);
+  require(add || !s.fixed(object  ? -element - 1
+                          : photo ? frame + 1
+                                  : 0),
+          "Unlock the layer first.");
+  d.setStyleSheet("QDialog{background:#f6f8f5;} QGroupBox{border:1px solid "
+                  "#cadbd3;border-radius:6px;margin-top:12px;padding-top:12px;"
+                  "color:#205345;font-weight:bold;} "
+                  "QGroupBox::title{subcontrol-origin:margin;left:10px;} "
+                  "QPlainTextEdit,QSpinBox,QDoubleSpinBox,QComboBox{color:#"
+                  "173f36;background:white;border:1px solid "
+                  "#cddbd6;border-radius:4px;padding:4px;} "
+                  "QLabel,QCheckBox{color:#244b41;padding:2px;} "
+                  "QPushButton{background:#1c5447;color:white;padding:7px "
+                  "15px;border-radius:5px;}");
+  QHBoxLayout columns(&d);
+  QFormLayout form;
+  columns.addLayout(&form);
   d.setWindowTitle(object  ? "Text & shapes"
                    : photo ? "Photo properties"
                            : "Title opacity");
@@ -331,6 +347,95 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
     for (QString label : {"Left", "Top", "Width", "Height"})
       form.addRow(label, fields[j++]);
   }
+  QFontComboBox family;
+  QComboBox weight, align, vertical;
+  QCheckBox italic("Italic"), underline("Underline");
+  QSpinBox tracking, leading;
+  QLabel sample;
+  QDoubleSpinBox angle;
+  angle.setRange(-360, 360);
+  angle.setDecimals(1);
+  angle.setSuffix("°");
+  if (object || photo) {
+    angle.setValue(photo ? s.frames[frame].layer.angle : e.layer.angle);
+    form.addRow("Rotation", &angle);
+  }
+  if (object) {
+    auto panel = new QGroupBox("Typography");
+    auto options = new QFormLayout(panel);
+    columns.addWidget(panel);
+    family.setCurrentFont(QFont(e.font.family.isEmpty()
+                                    ? (e.type == 0 ? "Georgia" : "Segoe UI")
+                                    : e.font.family));
+    family.setMaximumWidth(245);
+    options->addRow("Family", &family);
+    weight.addItems({"Thin", "Extra light", "Light", "Regular", "Medium",
+                     "Semibold", "Bold", "Extra bold", "Black"});
+    weight.setCurrentIndex(e.font.weight ? e.font.weight / 100 - 1
+                           : e.type == 0 ? 6
+                                         : 3);
+    options->addRow("Weight", &weight);
+    italic.setChecked(e.font.italic);
+    underline.setChecked(e.font.underline);
+    options->addRow(&italic, &underline);
+    align.addItems({"Left", "Center", "Right", "Justify"});
+    align.setCurrentIndex(e.font.align);
+    options->addRow("Alignment", &align);
+    vertical.addItems({"Top", "Middle", "Bottom"});
+    vertical.setCurrentIndex(e.font.vertical);
+    options->addRow("Vertical", &vertical);
+    tracking.setRange(-100, 500);
+    tracking.setValue(e.font.tracking);
+    tracking.setSuffix(" / 1000 em");
+    options->addRow("Tracking", &tracking);
+    leading.setRange(60, 300);
+    leading.setValue(e.font.leading);
+    leading.setSuffix(" %");
+    options->addRow("Line spacing", &leading);
+    sample.setFixedSize(300, 150);
+    sample.setAlignment(Qt::AlignCenter);
+    options->addRow(&sample);
+    auto update = [&, panel] {
+      panel->setVisible(type.currentIndex() < 3);
+      e.font = {family.currentFont().family(),
+                (weight.currentIndex() + 1) * 100,
+                align.currentIndex(),
+                vertical.currentIndex(),
+                tracking.value(),
+                leading.value(),
+                italic.isChecked(),
+                underline.isChecked()};
+      Element copy = e;
+      copy.text = text.toPlainText();
+      copy.points = points.value();
+      copy.rect = {0, 0, qMax(1, qRound(fields[2]->value() * factor(b.unit))),
+                   qMax(1, qRound(fields[3]->value() * factor(b.unit)))};
+      QPixmap pic(600, 300);
+      pic.fill(Qt::white);
+      QPainter p(&pic);
+      double scale = qMin(596. / copy.rect.width(), 296. / copy.rect.height());
+      p.translate(2, 2);
+      p.scale(scale, scale);
+      p.setClipRect(copy.rect);
+      bool fits = drawType(&p, copy);
+      p.end();
+      pic.setDevicePixelRatio(2);
+      sample.setPixmap(pic);
+      panel->setTitle(fits ? "Typography" : "Typography • text exceeds box");
+    };
+    for (auto box : {&type, &weight, &align, &vertical})
+      QObject::connect(box, &QComboBox::currentIndexChanged, &d, update);
+    for (auto n : {&tracking, &leading, &points})
+      QObject::connect(n, &QSpinBox::valueChanged, &d, update);
+    for (auto n : fields)
+      QObject::connect(n, &QDoubleSpinBox::valueChanged, &d, update);
+    for (auto check : {&italic, &underline})
+      QObject::connect(check, &QCheckBox::toggled, &d, update);
+    QObject::connect(&text, &QPlainTextEdit::textChanged, &d, update);
+    QObject::connect(&family, &QFontComboBox::currentFontChanged, &d, update);
+    QObject::connect(&color, &QPushButton::clicked, &d, update);
+    update();
+  }
   QSpinBox from, to;
   for (auto spin : {&from, &to}) {
     spin->setRange(0, 100);
@@ -363,6 +468,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
       }
     }
     if (object) {
+      e.layer.angle = angle.value();
       e.type = type.currentIndex();
       e.points = points.value();
       e.text = text.toPlainText();
@@ -375,6 +481,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
       else
         s.elements[element] = e;
     } else if (photo) {
+      s.frames[frame].layer.angle = angle.value();
       s.frames[frame].fade = e.fade;
       s.frames[frame].rect = e.rect;
     } else

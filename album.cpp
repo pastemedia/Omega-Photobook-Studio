@@ -130,14 +130,32 @@ QStringList Book::check(int ppi) const {
   QStringList issues;
   for (int i = 0; i < sheets.size(); i++) {
     auto &s = sheets[i];
-    if (s.frames.empty() && s.elements.empty() && s.title.isEmpty() &&
-        s.subtitle.isEmpty())
+    bool visible =
+        !s.heading.hidden && (!s.title.isEmpty() || !s.subtitle.isEmpty());
+    for (auto &e : s.elements)
+      visible |= !e.layer.hidden;
+    for (auto &f : s.frames)
+      visible |= !f.layer.hidden;
+    if (!visible)
       issues << QString("Sheet %1 is blank").arg(i + 1);
     for (auto &e : s.elements)
       require(e.type >= 0 && e.type <= 7 && e.points >= 1 && e.points <= 500 &&
                   e.color.isValid() && e.rect.isValid() &&
                   QRect(0, 0, span(i), height).contains(e.rect),
               "Invalid element");
+    for (auto &e : s.elements)
+      if (!e.layer.hidden && e.type < 3 && !drawType(nullptr, e))
+        issues << QString("Sheet %1: text overflows its box").arg(i + 1);
+    for (int k : s.stack())
+      if (k && !s.layer(k).hidden && s.layer(k).angle != 0) {
+        auto r = s.bounds(k);
+        QRectF area(0, 0, span(i), height);
+        if (!area.adjusted(-1, -1, 1, 1)
+                 .contains(rotation(r, s.layer(k).angle).mapRect(QRectF(r))))
+          issues << QString(
+                        "Sheet %1: rotated artwork crosses the outside edge")
+                        .arg(i + 1);
+      }
     for (auto &f : s.frames) {
       require(assets.contains(f.asset) && f.rect.width() > 0 &&
                   f.rect.height() > 0 &&
@@ -145,6 +163,8 @@ QStringList Book::check(int ppi) const {
                   f.zoom >= 1 && f.zoom <= 10 && f.x >= 0 && f.x <= 1 &&
                   f.y >= 0 && f.y <= 1,
               "Invalid frame or missing asset");
+      if (f.layer.hidden)
+        continue;
       double effective = 25400 / scaleFor(f, assets.constFind(f.asset)->pixels);
       if (effective < ppi)
         issues << QString("Sheet %1: %2 ppi").arg(i + 1).arg(int(effective));
@@ -208,7 +228,9 @@ static void composite(QPainter &out, QRect rect, Fade fade,
     out.restore();
     return;
   }
-  double density = qMin(300. / 25400, qAbs(out.combinedTransform().m11()));
+  double density =
+      qMin(300. / 25400, std::hypot(out.combinedTransform().m11(),
+                                    out.combinedTransform().m12()));
   QSize size(qMax(1, qRound(rect.width() * density)),
              qMax(1, qRound(rect.height() * density)));
   require(qint64(size.width()) * size.height() <= 85000000,
@@ -257,126 +279,135 @@ void Book::draw(QPainter &p, int i, bool preview) const {
     p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap, str);
     p.restore();
   };
-  for (auto &f : s.frames) {
-    composite(p, f.rect, f.fade, [&](QPainter &p) {
-      auto &a = assets.constFind(f.asset).value();
-      auto im = preview ? a.proxy : decode(a.bytes, 0);
-      double scale = scaleFor(f, a.pixels);
-      double w = f.rect.width() / scale / a.pixels.width() * im.width(),
-             h = f.rect.height() / scale / a.pixels.height() * im.height();
-      auto path = mount(s.layout, f.rect);
-      p.save();
-      if (!path.isEmpty()) {
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setClipPath(path, Qt::IntersectClip);
-      }
-      p.drawImage(
-          QRectF(f.rect), im,
-          QRectF((im.width() - w) * f.x, (im.height() - h) * f.y, w, h));
-      p.restore();
-      if (!path.isEmpty()) {
+  p.setClipRect(QRect(0, 0, span(i), height), Qt::IntersectClip);
+  for (int key : s.stack()) {
+    const Layer &layer = s.layer(key);
+    if (layer.hidden)
+      continue;
+    p.save();
+    if (key)
+      p.setTransform(rotation(s.bounds(key), layer.angle), true);
+    if (key > 0) {
+      const auto &f = s.frames[key - 1];
+      composite(p, f.rect, f.fade, [&](QPainter &p) {
+        auto &a = assets.constFind(f.asset).value();
+        auto im = preview ? a.proxy : decode(a.bytes, 0);
+        double scale = scaleFor(f, a.pixels);
+        double w = f.rect.width() / scale / a.pixels.width() * im.width(),
+               h = f.rect.height() / scale / a.pixels.height() * im.height();
+        auto path = mount(s.layout, f.rect);
         p.save();
-        p.setRenderHint(QPainter::Antialiasing);
-        double unit = qMin(height, width);
-        for (double margin : {unit / 125, unit / 75}) {
-          p.setPen(QPen(QColor(style.accent),
-                        margin == unit / 125 ? unit / 470 : unit / 1050));
-          p.drawPath(mount(s.layout, QRectF(f.rect).adjusted(-margin, -margin,
-                                                             margin, margin)));
+        if (!path.isEmpty()) {
+          p.setRenderHint(QPainter::Antialiasing);
+          p.setClipPath(path, Qt::IntersectClip);
         }
-        if (s.layout != "Heirloom")
-          sprig(p, QPointF(width * .5, f.rect.bottom() + unit * .026),
-                unit * .17, QColor(style.accent));
+        p.drawImage(
+            QRectF(f.rect), im,
+            QRectF((im.width() - w) * f.x, (im.height() - h) * f.y, w, h));
         p.restore();
-      }
-      int cap = f.rect.height() / 6;
-      label(p, {f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(), cap},
-            f.caption, qMin(cap / 2, height / 45));
-    });
-  }
-  composite(p, QRect(0, 0, span(i), height), s.titleFade, [&](QPainter &p) {
-    if (s.theme) {
-      const int unit = qMin(height, width);
-      bool facing = span(i) > width;
-      bool side = facing && s.frames.size() == 1 &&
-                  (s.frames[0].rect.right() < width ||
-                   s.frames[0].rect.left() >= width);
-      int cx = facing && (!side || s.frames[0].rect.x() < width) ? 3 * width / 2
-                                                                 : width / 2;
-      int cy = side || s.frames.empty() ? height / 2 : height - height / 12;
-      bool text = !s.title.isEmpty() || !s.subtitle.isEmpty();
-      if (text && !side && !s.frames.isEmpty())
-        p.fillRect(
-            QRect(cx - width / 2, height - height / 6, width, height / 6),
-            QColor(style.paper));
-      if (side)
-        sprig(p, QPointF(cx, cy + unit * .16), unit * .14,
-              QColor(style.accent));
-      if (text || side) {
+        if (!path.isEmpty()) {
+          p.save();
+          p.setRenderHint(QPainter::Antialiasing);
+          double unit = qMin(height, width);
+          for (double margin : {unit / 125, unit / 75}) {
+            p.setPen(QPen(QColor(style.accent),
+                          margin == unit / 125 ? unit / 470 : unit / 1050));
+            p.drawPath(mount(s.layout, QRectF(f.rect).adjusted(
+                                           -margin, -margin, margin, margin)));
+          }
+          if (s.layout != "Heirloom")
+            sprig(p, QPointF(width * .5, f.rect.bottom() + unit * .026),
+                  unit * .17, QColor(style.accent));
+          p.restore();
+        }
+        int cap = f.rect.height() / 6;
+        label(p, {f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(), cap},
+              f.caption, qMin(cap / 2, height / 45));
+      });
+    } else if (!key)
+      composite(p, QRect(0, 0, span(i), height), s.titleFade, [&](QPainter &p) {
+        if (s.theme) {
+          const int unit = qMin(height, width);
+          bool facing = span(i) > width;
+          bool side = facing && s.frames.size() == 1 &&
+                      (s.frames[0].rect.right() < width ||
+                       s.frames[0].rect.left() >= width);
+          int cx = facing && (!side || s.frames[0].rect.x() < width)
+                       ? 3 * width / 2
+                       : width / 2;
+          int cy = side || s.frames.empty() ? height / 2 : height - height / 12;
+          bool text = !s.title.isEmpty() || !s.subtitle.isEmpty();
+          if (text && !side && !s.frames.isEmpty())
+            p.fillRect(
+                QRect(cx - width / 2, height - height / 6, width, height / 6),
+                QColor(style.paper));
+          if (side)
+            sprig(p, QPointF(cx, cy + unit * .16), unit * .14,
+                  QColor(style.accent));
+          if (text || side) {
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(QColor(style.accent), unit / 900.));
+            int y = cy - (text ? unit / 15 : 0), d = unit / 105;
+            for (int sign : {-1, 1})
+              p.drawLine(cx + sign * d * 2, y, cx + sign * unit / 9, y);
+            p.drawPolygon(
+                QPolygon{{cx - d, y}, {cx, y - d}, {cx + d, y}, {cx, y + d}});
+            auto line = [&](QString str, QString family, int size, int center,
+                            QColor color, bool italic) {
+              if (str.isEmpty())
+                return;
+              QFont f(family);
+              f.setItalic(italic);
+              f.setPixelSize(size);
+              double length = QFontMetricsF(f).horizontalAdvance(str);
+              if (length > .86 * width)
+                f.setPixelSize(qMax(1, int(size * .86 * width / length)));
+              p.setFont(f);
+              p.setPen(color);
+              p.drawText(QRect(cx - width / 2, center - size, width, 2 * size),
+                         Qt::AlignCenter | Qt::TextSingleLine, str);
+            };
+            line(s.title, style.font, unit / 18,
+                 cy - (s.subtitle.isEmpty() ? 0 : unit / 100),
+                 QColor(style.ink), s.theme == 3);
+            line(s.subtitle, "Segoe UI", unit / 42, cy + unit / 23,
+                 QColor(style.ink), false);
+          }
+          return;
+        }
+        int band = height / 7;
+        label(p,
+              {0, s.frames.empty() ? (height - band) / 2 : height - band,
+               span(i), band},
+              s.title, height / 20);
+      });
+    else {
+      const auto &e = s.elements[-key - 1];
+      composite(p, e.rect, e.fade, [&](QPainter &p) {
         p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(QColor(style.accent), unit / 900.));
-        int y = cy - (text ? unit / 15 : 0), d = unit / 105;
-        for (int sign : {-1, 1})
-          p.drawLine(cx + sign * d * 2, y, cx + sign * unit / 9, y);
-        p.drawPolygon(
-            QPolygon{{cx - d, y}, {cx, y - d}, {cx + d, y}, {cx, y + d}});
-        auto line = [&](QString str, QString family, int size, int center,
-                        QColor color, bool italic) {
-          if (str.isEmpty())
-            return;
-          QFont f(family);
-          f.setItalic(italic);
-          f.setPixelSize(size);
-          double length = QFontMetricsF(f).horizontalAdvance(str);
-          if (length > .86 * width)
-            f.setPixelSize(qMax(1, int(size * .86 * width / length)));
-          p.setFont(f);
-          p.setPen(color);
-          p.drawText(QRect(cx - width / 2, center - size, width, 2 * size),
-                     Qt::AlignCenter | Qt::TextSingleLine, str);
-        };
-        line(s.title, style.font, unit / 18,
-             cy - (s.subtitle.isEmpty() ? 0 : unit / 100), QColor(style.ink),
-             s.theme == 3);
-        line(s.subtitle, "Segoe UI", unit / 42, cy + unit / 23,
-             QColor(style.ink), false);
-      }
-      return;
+        p.setClipRect(e.rect, Qt::IntersectClip);
+        p.setPen(Qt::NoPen);
+        p.setBrush(e.color);
+        auto r = e.rect;
+        if (e.type < 3) {
+          drawType(&p, e);
+        } else if (e.type == 3)
+          p.drawRect(r);
+        else if (e.type == 4)
+          p.drawEllipse(r);
+        else if (e.type == 5)
+          p.drawPolygon(QPolygon{QPoint(r.center().x(), r.top()),
+                                 r.bottomLeft(), r.bottomRight()});
+        else if (e.type == 6)
+          p.drawRoundedRect(r, r.height() * .16, r.height() * .16);
+        else {
+          p.setPen(QPen(e.color, e.points * 25400. / 72));
+          p.drawLine(r.left(), r.center().y(), r.right(), r.center().y());
+        }
+      });
     }
-    int band = height / 7;
-    label(p,
-          {0, s.frames.empty() ? (height - band) / 2 : height - band, span(i),
-           band},
-          s.title, height / 20);
-  });
-  for (auto &e : s.elements)
-    composite(p, e.rect, e.fade, [&](QPainter &p) {
-      p.setRenderHint(QPainter::Antialiasing);
-      p.setClipRect(e.rect, Qt::IntersectClip);
-      p.setPen(Qt::NoPen);
-      p.setBrush(e.color);
-      auto r = e.rect;
-      if (e.type < 3) {
-        QFont font(e.type == 0 ? "Georgia" : "Segoe UI");
-        font.setBold(e.type == 0);
-        font.setPixelSize(qRound(e.points * 25400. / 72));
-        p.setFont(font);
-        p.setPen(e.color);
-        p.drawText(r, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, e.text);
-      } else if (e.type == 3)
-        p.drawRect(r);
-      else if (e.type == 4)
-        p.drawEllipse(r);
-      else if (e.type == 5)
-        p.drawPolygon(QPolygon{QPoint(r.center().x(), r.top()), r.bottomLeft(),
-                               r.bottomRight()});
-      else if (e.type == 6)
-        p.drawRoundedRect(r, r.height() * .16, r.height() * .16);
-      else {
-        p.setPen(QPen(e.color, e.points * 25400. / 72));
-        p.drawLine(r.left(), r.center().y(), r.right(), r.center().y());
-      }
-    });
+    p.restore();
+  }
   p.restore();
 }
 void Book::proof(QString path, bool spreads) const {

@@ -1,6 +1,60 @@
 #include "album.h"
 #include <zip.h>
 namespace {
+QJsonObject metadata(const Spread &s) {
+  QJsonArray layers, lines, fonts;
+  for (int i = -int(s.elements.size()); i <= s.frames.size(); i++) {
+    auto &l = s.layer(i);
+    layers.append(QJsonArray{l.name, l.z, l.hidden, l.locked, l.angle});
+  }
+  for (auto &e : s.elements) {
+    auto &t = e.font;
+    fonts.append(QJsonArray{t.family, t.weight, t.align, t.vertical, t.tracking,
+                            t.leading, t.italic, t.underline});
+  }
+  for (auto &g : s.lines)
+    lines.append(QJsonArray{g.x1(), g.y1(), g.x2(), g.y2()});
+  return {{"layers", layers}, {"guides", lines}, {"type", fonts}};
+}
+void restore(Spread &s, QJsonObject o) {
+  auto layers = o["layers"].toArray(), lines = o["guides"].toArray(),
+       fonts = o["type"].toArray();
+  require(layers.size() == s.frames.size() + s.elements.size() + 1 &&
+              fonts.size() == s.elements.size() && lines.size() <= 256,
+          "Invalid layer metadata");
+  int i = -int(s.elements.size());
+  for (auto item : layers) {
+    auto a = item.toArray();
+    require(a.size() == 5 && a[2].isBool() && a[3].isBool() &&
+                qAbs(a[4].toDouble(999)) <= 360,
+            "Invalid layer");
+    s.layer(i++) = {a[0].toString(), a[1].toInt(), a[2].toBool(), a[3].toBool(),
+                    a[4].toDouble()};
+  }
+  i = 0;
+  for (auto item : fonts) {
+    auto a = item.toArray();
+    require(a.size() == 8, "Invalid type");
+    auto &t = s.elements[i++].font;
+    t = {a[0].toString(), a[1].toInt(), a[2].toInt(),  a[3].toInt(),
+         a[4].toInt(),    a[5].toInt(), a[6].toBool(), a[7].toBool()};
+    require(t.weight >= 0 && t.weight <= 900 && t.align >= 0 && t.align <= 3 &&
+                t.vertical >= 0 && t.vertical <= 2 && t.tracking >= -100 &&
+                t.tracking <= 500 && t.leading >= 60 && t.leading <= 300,
+            "Invalid type range");
+  }
+  for (auto item : lines) {
+    auto a = item.toArray();
+    require(a.size() == 4, "Invalid guide");
+    for (auto v : a)
+      require(qAbs(v.toDouble(4e6)) <= 3e6, "Guide out of range");
+    QLineF g(a[0].toDouble(), a[1].toDouble(), a[2].toDouble(),
+             a[3].toDouble());
+    require(g.length() >= 1, "Invalid guide length");
+    s.lines << g;
+  }
+}
+
 QJsonArray alpha(Fade f) { return {f.mode, f.start, f.end}; }
 Fade fade(QJsonValue v) {
   auto a = v.toArray();
@@ -55,6 +109,7 @@ void Book::save(QString path) const {
                              {"title", s.title},
                              {"layout", s.layout},
                              {"elements", items},
+                             {"editing", metadata(s)},
                              {"titleFade", alpha(s.titleFade)},
                              {"theme", s.theme},
                              {"subtitle", s.subtitle},
@@ -71,7 +126,7 @@ void Book::save(QString path) const {
                                {"event", a.event}});
   }
   auto json =
-      QJsonDocument(QJsonObject{{"version", 3},
+      QJsonDocument(QJsonObject{{"version", 4},
                                 {"view", QJsonArray{unit, spacing, margin, grid,
                                                     guides, snap}},
                                 {"widthUm", width},
@@ -145,11 +200,11 @@ Book Book::open(QString path) {
   b.width = obj["widthUm"].toInt();
   b.height = obj["heightUm"].toInt();
   int version = obj["version"].toInt();
-  require((version >= 1 && version <= 3) && b.width >= 50000 &&
+  require((version >= 1 && version <= 4) && b.width >= 50000 &&
               b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
               obj["library"].isArray(),
           "Unsupported book");
-  if (version == 3) {
+  if (version >= 3) {
     auto a = obj["view"].toArray();
     require(a.size() == 6, "Invalid view");
     b.unit = a[0].toInt(-1);
@@ -198,7 +253,7 @@ Book Book::open(QString path) {
       s.layout = o["layout"].toString();
       s.subtitle = o["subtitle"].toString();
     }
-    if (version == 3) {
+    if (version >= 3) {
       s.titleFade = fade(o["titleFade"]);
       require(o["elements"].isArray(), "Invalid elements");
       for (auto v : o["elements"].toArray()) {
@@ -227,9 +282,11 @@ Book Book::open(QString path) {
           QRect(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt()),
           a["x"].toDouble(-1), a["y"].toDouble(-1), a["zoom"].toDouble(-1),
           a["caption"].toString(), a["pinned"].toBool(), id(a)});
-      if (version == 3)
+      if (version >= 3)
         s.frames.last().fade = fade(a["fade"]);
     }
+    if (version == 4)
+      restore(s, o["editing"].toObject());
     b.sheets.append(s);
   }
   require(names.empty() && b.sheets.size() >= 3 && b.sheets.size() <= 1002,

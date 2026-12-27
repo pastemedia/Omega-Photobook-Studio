@@ -21,6 +21,17 @@ struct Asset {
 struct Fade {
   int mode = 0, start = 100, end = 0;
 };
+struct Layer {
+  QString name;
+  int z = 0;
+  bool hidden = false, locked = false;
+  double angle = 0;
+};
+struct Typography {
+  QString family;
+  int weight = 0, align = 0, vertical = 0, tracking = 0, leading = 120;
+  bool italic = false, underline = false;
+};
 struct Element {
   int type = 0;
   QRect rect;
@@ -28,6 +39,8 @@ struct Element {
   QColor color = QColor("#163e39");
   int points = 24;
   Fade fade;
+  Layer layer{"", 2};
+  Typography font;
 };
 QList<QRect> pageGrid(int width, int height, int count, int style);
 struct Frame {
@@ -38,6 +51,7 @@ struct Frame {
   bool pinned = false;
   QString id = uid();
   Fade fade;
+  Layer layer;
 };
 struct Spread {
   QString title;
@@ -48,7 +62,31 @@ struct Spread {
   int theme = 0;
   QList<Element> elements;
   Fade titleFade;
+  Layer heading{"", 1};
+  QList<QLineF> lines;
+  // Photos use positive keys, overlays negative keys, the title group zero.
+  Layer &layer(int k) {
+    return k > 0   ? frames[k - 1].layer
+           : k < 0 ? elements[-1 - k].layer
+                   : heading;
+  }
+  const Layer &layer(int k) const {
+    return k > 0   ? frames.at(k - 1).layer
+           : k < 0 ? elements.at(-1 - k).layer
+                   : heading;
+  }
+  QRect bounds(int k) const {
+    return k > 0   ? frames.at(k - 1).rect
+           : k < 0 ? elements.at(-1 - k).rect
+                   : QRect();
+  }
+  QList<int> stack() const;
+  bool fixed(int k) const {
+    return locked || layer(k).locked || (k > 0 && frames[k - 1].pinned);
+  }
 };
+QTransform rotation(QRect, double);
+bool drawType(QPainter *, const Element &);
 struct WeddingOptions {
   int theme = 1, density = 3, seed = 0;
   bool panorama = false, unusedOnly = false, byName = false;

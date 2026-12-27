@@ -82,147 +82,7 @@ static QIcon commandIcon(const QString &name) {
   p.end();
   return QIcon(icon);
 }
-class Canvas : public QWidget {
-public:
-  Book *book = nullptr;
-  int sheet = 1, selected = -1;
-  std::function<void(int, bool)> pick;
-  QTransform view;
-  Canvas() {
-    setAcceptDrops(true);
-    setMinimumSize(320, 240);
-  }
-  void paintEvent(QPaintEvent *) override {
-    QPainter p(this);
-    p.fillRect(rect(), QColor("#d9dfdc"));
-    int w = book->span(sheet), h = book->height;
-    double s = qMin((width() - 60.) / w, (height() - 60.) / h);
-    p.translate((width() - w * s) / 2, (height() - h * s) / 2);
-    p.scale(s, s);
-    view = p.transform();
-    book->draw(p, sheet, true);
-    if (book->grid) {
-      p.setPen(QPen(QColor(30, 106, 116, 80), 0));
-      for (int x = book->spacing; x < w; x += book->spacing)
-        p.drawLine(x, 0, x, h);
-      for (int y = book->spacing; y < h; y += book->spacing)
-        p.drawLine(0, y, w, y);
-    }
-    if (book->guides) {
-      p.setPen(QPen(QColor("#199d9b"), 0, Qt::DashLine));
-      if (w > book->width)
-        p.drawLine(w / 2, 0, w / 2, h);
-      int m = book->margin;
-      for (int x = 0; x < w; x += book->width)
-        p.drawRect(QRect(x + m, m, book->width - 2 * m, h - 2 * m));
-    }
-    p.setPen(QPen(QColor("#df7d36"), 2 / s));
-    if (element >= 0 && element < book->sheets[sheet].elements.size())
-      p.drawRect(book->sheets[sheet].elements[element].rect);
-    if (ghost.isValid())
-      p.drawRect(ghost);
-    auto &frames = book->sheets[sheet].frames;
-    if (selected >= 0 && selected < frames.size()) {
-      p.setPen(QPen(QColor("#e88937"), 3 / s));
-      p.drawRect(frames[selected].rect);
-    }
-    if (frames.empty() && book->sheets[sheet].elements.empty() &&
-        book->sheets[sheet].title.isEmpty()) {
-      p.resetTransform();
-      p.setPen(Qt::NoPen);
-      p.setBrush(QColor("#fcfaf5"));
-      QRect hint = QRect(0, 0, qMin(380, width() - 40), 100);
-      hint.moveCenter(rect().center());
-      p.drawRoundedRect(hint, 10, 10);
-      p.setPen(QColor("#28564b"));
-      QFont bold = p.font();
-      bold.setBold(true);
-      bold.setPixelSize(16);
-      p.setFont(bold);
-      p.drawText(hint.translated(0, -20), Qt::AlignCenter,
-                 book->assets.empty() ? "Start with your photos"
-                                      : "Build this layout");
-      bold.setBold(false);
-      bold.setPixelSize(12);
-      p.setFont(bold);
-      p.drawText(hint.translated(0, 12), Qt::AlignCenter,
-                 book->assets.empty()
-                     ? "Import photos, then choose a page layout"
-                     : "Drag a photo here or choose Page layouts");
-    }
-  }
-  int hit(QPointF point) {
-    auto pos = view.inverted().map(point).toPoint();
-    auto &fs = book->sheets[sheet].frames;
-    for (int i = fs.size() - 1; i >= 0; i--)
-      if (fs[i].rect.contains(pos))
-        return i;
-    return -1;
-  }
-  int element = -1;
-  QPoint dragStart;
-  QRect original, ghost;
-  std::function<void()> inspect;
-  std::function<void(QRect)> moveItem;
-  void mousePressEvent(QMouseEvent *e) override {
-    if (e->button() != Qt::LeftButton)
-      return;
-    element = -1;
-    ghost = {};
-    original = {};
-    dragStart = view.inverted().map(e->position()).toPoint();
-    const auto &s = book->sheets.at(sheet);
-    if (!(e->modifiers() & Qt::AltModifier))
-      for (int j = s.elements.size() - 1; j >= 0; j--)
-        if (s.elements[j].rect.contains(dragStart)) {
-          element = j;
-          break;
-        }
-    pick(element >= 0 ? -1 : hit(e->position()), false);
-    if (element >= 0)
-      original = s.elements[element].rect;
-    else if (selected >= 0)
-      original = s.frames[selected].rect;
-  }
-  void mouseDoubleClickEvent(QMouseEvent *e) override {
-    mousePressEvent(e);
-    original = {};
-    if (selected >= 0 || element >= 0)
-      inspect();
-  }
-  void mouseMoveEvent(QMouseEvent *e) override {
-    if (!original.isValid() || !(e->buttons() & Qt::LeftButton))
-      return;
-    QPoint delta = view.inverted().map(e->position()).toPoint() - dragStart;
-    if (delta.manhattanLength() * view.m11() < 4)
-      return;
-    auto pos = original.topLeft() + delta;
-    int step = book->snap ? book->spacing : 1;
-    auto align = [&](int v, int limit) {
-      return qBound(0, qRound(double(v) / step) * step, limit);
-    };
-    ghost = original;
-    ghost.moveTo(align(pos.x(), book->span(sheet) - ghost.width()),
-                 align(pos.y(), book->height - ghost.height()));
-    update();
-  }
-  void mouseReleaseEvent(QMouseEvent *) override {
-    auto rect = ghost;
-    ghost = {};
-    original = {};
-    if (rect.isValid())
-      moveItem(rect);
-    update();
-  }
-  void dragEnterEvent(QDragEnterEvent *e) override {
-    if (qobject_cast<QListWidget *>(e->source()))
-      e->acceptProposedAction();
-  }
-  void dropEvent(QDropEvent *e) override {
-    pick(hit(e->position()), true);
-    e->acceptProposedAction();
-  }
-};
+#include "canvas.h"
 class Studio : public QMainWindow {
   Book b;
   QString file, recovery;
@@ -246,7 +106,228 @@ class Studio : public QMainWindow {
                            QString::fromUtf8(e.what()));
     }
   }
+  QListWidget *layers = new QListWidget;
+  int rowKey(int n) { return layers->item(n)->data(Qt::UserRole).toInt(); }
+  void focusLayer(int k) {
+    canvas->select(k);
+    QSignalBlocker guard(layers);
+    for (int n = 0; n < layers->count(); n++)
+      if (rowKey(n) == k) {
+        layers->setCurrentRow(n);
+        break;
+      }
+  }
+  void rebuildLayers() {
+    QSignalBlocker guard(layers);
+    layers->clear();
+    const auto &s = sheet();
+    auto order = s.stack();
+    for (auto it = order.crbegin(); it != order.crend(); ++it) {
+      int k = *it;
+      auto &l = s.layer(k);
+      QString name = l.name;
+      if (name.isEmpty()) {
+        if (k > 0)
+          name = b.assets.constFind(s.frames[k - 1].asset)->name;
+        else if (!k)
+          name = s.title.isEmpty() ? "Title & ornaments" : s.title;
+        else {
+          auto &e = s.elements[-k - 1];
+          name = e.type < 3 ? e.text
+                            : QStringList{"Rectangle", "Ellipse", "Triangle",
+                                          "Rounded box", "Line"}
+                                  .at(e.type - 3);
+        }
+      }
+      auto item = new QListWidgetItem(layers);
+      item->setData(Qt::UserRole, k);
+      item->setText((s.fixed(k) ? QString("◆  ") : QString()) +
+                    name.simplified().left(32));
+      item->setToolTip(name + (s.fixed(k) ? " • Locked" : "") +
+                       (l.hidden ? " • Hidden" : ""));
+      item->setCheckState(l.hidden ? Qt::Unchecked : Qt::Checked);
+      if (l.hidden)
+        item->setForeground(QColor("#899b96"));
+      QPixmap pm(72, 52);
+      pm.fill(QColor("#e1eae6"));
+      QPainter p(&pm);
+      if (k > 0)
+        p.drawImage(pm.rect(),
+                    b.assets.constFind(s.frames[k - 1].asset)->proxy);
+      else if (k < 0 && s.elements[-k - 1].type >= 3)
+        p.fillRect(10, 7, 52, 38, s.elements[-k - 1].color);
+      else {
+        p.setPen(QColor("#245446"));
+        QFont f("Georgia");
+        f.setPixelSize(32);
+        p.setFont(f);
+        p.drawText(pm.rect(), Qt::AlignCenter, "T");
+      }
+      p.end();
+      item->setIcon(QIcon(pm));
+      item->setFlags(item->flags() & ~Qt::ItemIsDropEnabled);
+    }
+  }
+  void layerAction(QString cmd) {
+    int row = layers->currentRow();
+    require(row >= 0, "Choose a layer first.");
+    int k = rowKey(row);
+    QString name;
+    if (cmd == "Rename") {
+      bool ok;
+      name =
+          QInputDialog::getText(this, "Rename layer", "Layer name",
+                                QLineEdit::Normal, sheet().layer(k).name, &ok);
+      if (!ok)
+        return;
+    }
+    int next = k;
+    edit([&] {
+      auto &s = sheet();
+      auto &l = s.layer(k);
+      if (cmd == "Lock") {
+        if (k > 0 && s.frames[k - 1].pinned) {
+          s.frames[k - 1].pinned = false;
+          l.locked = false;
+        } else
+          l.locked = !l.locked;
+        return;
+      }
+      if (cmd == "Visible") {
+        l.hidden = !l.hidden;
+        return;
+      }
+      require(!s.fixed(k), "Unlock this layer first.");
+      if (cmd == "Rename") {
+        l.name = name.trimmed();
+        return;
+      }
+      if (cmd == "Delete") {
+        if (k > 0)
+          s.frames.removeAt(k - 1);
+        else if (k < 0)
+          s.elements.removeAt(-k - 1);
+        else {
+          s.title.clear();
+          s.subtitle.clear();
+          s.heading = {};
+          s.heading.z = 1;
+        }
+        return;
+      }
+      auto stack = s.stack();
+      int pos = stack.indexOf(k);
+      if (cmd == "Copy") {
+        require(k != 0, "Use Text to create additional title layers.");
+        if (k > 0) {
+          auto f = s.frames[k - 1];
+          f.id = uid();
+          s.frames << f;
+          next = s.frames.size();
+        } else {
+          s.elements.append(Element(s.elements[-k - 1]));
+          next = -s.elements.size();
+        }
+        stack.insert(pos + 1, next);
+      } else if (cmd == "Drop") {
+        stack.clear();
+        for (int i = layers->count() - 1; i >= 0; i--)
+          stack << rowKey(i);
+      } else if (cmd == "Front" || cmd == "Back")
+        stack.move(pos, cmd == "Front" ? int(stack.size() - 1) : 0);
+      else
+        stack.move(pos, qBound(0, pos + (cmd == "Up" ? 1 : -1),
+                               int(stack.size() - 1)));
+      for (int j = 0; j < stack.size(); j++)
+        s.layer(stack[j]).z = j;
+    });
+    if (cmd != "Delete")
+      focusLayer(next);
+  }
+  void addLayers(QVBoxLayout *panel) {
+    auto top = new QHBoxLayout;
+    top->addWidget(new QLabel("<b>LAYERS</b>"));
+    top->addStretch();
+    auto hint = new QLabel("✓ visible   ◆ locked");
+    top->addWidget(hint);
+    panel->addLayout(top);
+    layers->setIconSize({32, 24});
+    layers->setDragDropMode(QAbstractItemView::InternalMove);
+    layers->setDefaultDropAction(Qt::MoveAction);
+    layers->setSelectionMode(QAbstractItemView::SingleSelection);
+    layers->setMinimumHeight(132);
+    layers->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    panel->addWidget(layers, 3);
+    auto buttons = new QGridLayout;
+    buttons->setSpacing(4);
+    panel->addLayout(buttons);
+    int j = 0;
+    for (QString name : {"Up", "Down", "Lock", "Copy", "Rename", "Delete"}) {
+      auto btn = new QPushButton(name == "Lock"   ? "Lock / free"
+                                 : name == "Copy" ? "Duplicate"
+                                                  : name);
+      btn->setToolTip(name == "Lock" ? "Lock or unlock this layer"
+                                     : name + " layer");
+      buttons->addWidget(btn, j / 3, j % 3);
+      ++j;
+      connect(btn, &QPushButton::clicked, this,
+              [this, name] { run([&] { layerAction(name); }); });
+    }
+    layers->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(layers, &QWidget::customContextMenuRequested, this,
+            [this](QPoint pt) {
+              auto item = layers->itemAt(pt);
+              if (!item)
+                return;
+              layers->setCurrentItem(item);
+              QMenu m;
+              auto prop = m.addAction("Properties…");
+              m.addSeparator();
+              QMap<QAction *, QString> commands;
+              for (QString name : {"Visible", "Lock", "Rename", "Copy", "Front",
+                                   "Up", "Down", "Back", "Delete"})
+                commands[m.addAction(name == "Visible" ? "Show / hide"
+                                     : name == "Lock"  ? "Lock / unlock"
+                                                       : name)] = name;
+              auto choice = m.exec(layers->viewport()->mapToGlobal(pt));
+              if (!choice)
+                return;
+              if (choice == prop)
+                canvas->inspect();
+              else
+                run([&] { layerAction(commands[choice]); });
+            });
+    connect(layers, &QListWidget::currentRowChanged, this, [this](int n) {
+      if (n >= 0)
+        canvas->select(rowKey(n));
+    });
+    connect(layers, &QListWidget::itemDoubleClicked, this,
+            [this] { canvas->inspect(); });
+    connect(
+        layers, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
+          int k = item->data(Qt::UserRole).toInt();
+          if (sheet().layer(k).hidden == (item->checkState() == Qt::Unchecked))
+            return;
+          layers->setCurrentItem(item);
+          QTimer::singleShot(0, this, [this, k] {
+            if (layers->currentRow() >= 0 &&
+                rowKey(layers->currentRow()) == k) {
+              run([&] { layerAction("Visible"); });
+              rebuildLayers();
+              focusLayer(k);
+            }
+          });
+        });
+    connect(layers->model(), &QAbstractItemModel::rowsMoved, this, [this] {
+      QTimer::singleShot(0, this, [this] {
+        run([&] { layerAction("Drop"); });
+        rebuildLayers();
+        focusLayer(canvas->key());
+      });
+    });
+  }
   void refresh() {
+    canvas->cancel();
     canvas->sheet = qBound(0, canvas->sheet, int(b.sheets.size() - 1));
     canvas->selected = -1;
     canvas->element = -1;
@@ -269,6 +350,7 @@ class Studio : public QMainWindow {
       pages->item(i)->setIcon(QIcon(thumbnail(b, i, {92, 54})));
     }
     pages->setCurrentRow(canvas->sheet);
+    rebuildLayers();
     auto key = photos->currentItem()
                    ? photos->currentItem()->data(Qt::UserRole).toString()
                    : QString();
@@ -294,12 +376,13 @@ class Studio : public QMainWindow {
     setWindowTitle((dirty ? QString("* ") : QString()) +
                    (file.isEmpty() ? "Untitled" : QFileInfo(file).fileName()) +
                    "  •  Omega Photobook Studio");
-    statusBar()->showMessage(QString("%1 pages    •    %2 × %3  %4    •    "
-                                     "Dashed guides are excluded from output")
-                                 .arg(b.pages())
-                                 .arg(b.width / factor(b.unit), 0, 'g', 6)
-                                 .arg(b.height / factor(b.unit), 0, 'g', 6)
-                                 .arg(units[b.unit]));
+    statusBar()->showMessage(
+        QString("%1 pages    •    %2 × %3  %4    •    "
+                "Ctrl-drag for angled guides   •   Shift rotates in 15° steps")
+            .arg(b.pages())
+            .arg(b.width / factor(b.unit), 0, 'g', 6)
+            .arg(b.height / factor(b.unit), 0, 'g', 6)
+            .arg(units[b.unit]));
     canvas->update();
   }
   void edit(std::function<void()> fn, bool anywhere = false) {
@@ -327,13 +410,14 @@ class Studio : public QMainWindow {
     edit([&] {
       auto &fs = sheet().frames;
       if (canvas->selected >= 0) {
-        require(!frame().pinned, "Unpin this frame first");
+        require(!frame().layer.locked && !frame().pinned,
+                "Unpin this frame first");
         frame().asset = key;
         frame().zoom = 1;
         frame().x = frame().y = .5;
       } else {
         for (auto &f : fs)
-          require(!f.pinned, "Unpin before reflow");
+          require(!f.layer.locked && !f.pinned, "Unpin before reflow");
         if (sheet().theme) {
           fs.append(Frame{key});
           sheet() = b.alternatives(canvas->sheet, WeddingOptions{sheet().theme})
@@ -422,7 +506,7 @@ class Studio : public QMainWindow {
   }
   void crop() {
     auto &f = frame();
-    require(!f.pinned, "Unpin this frame first");
+    require(!f.layer.locked && !f.pinned, "Unpin this frame first");
     QDialog d(this);
     d.setWindowTitle("Crop and caption");
     QFormLayout form(&d);
@@ -453,6 +537,23 @@ class Studio : public QMainWindow {
   }
 
 public:
+  void smokeLayers(const QString &path) {
+    load(Book::open(path), {});
+    focusLayer(-1);
+    auto n = sheet().elements.size();
+    layerAction("Copy");
+    require(sheet().elements.size() == n + 1, "Layer copy");
+    layerAction("Down");
+    layerAction("Lock");
+    require(sheet().fixed(canvas->key()), "Layer lock");
+    layerAction("Lock");
+    layerAction("Visible");
+    require(sheet().layer(canvas->key()).hidden, "Layer visibility");
+    layerAction("Delete");
+    require(sheet().elements.size() == n, "Layer delete");
+    dirty = false;
+    focusLayer(-1);
+  }
   Studio() {
     auto dir =
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -461,11 +562,15 @@ public:
     canvas->book = &b;
     canvas->pick = [&](int i, bool drop) {
       canvas->selected = i;
+      if (canvas->key())
+        focusLayer(canvas->key());
+      else
+        layers->setCurrentRow(-1);
       canvas->update();
       if (drop)
         run([&] { place(); });
     };
-    resize(1400, 880);
+    resize(1440, 900);
     setStyleSheet(
         "QMenuBar{padding:4px;color:#234a41;background:#f6f7f4} "
         "QMenuBar::item:selected{background:#deebe5} "
@@ -473,6 +578,7 @@ public:
         "QToolBar{background:#193e38;spacing:3px;padding:5px} "
         "QToolBar#tools{background:#295c51} "
         "QToolButton{color:white;padding:7px;border-radius:4px} "
+        "QPushButton:pressed{background:#9cc8b4} "
         "QToolButton:hover{background:#35665b} "
         "QListWidget{border:0;padding:6px} "
         "QListWidget::item{padding:8px;border-radius:5px} "
@@ -540,7 +646,8 @@ public:
     auto right = new QWidget;
     auto filmstrip = new QVBoxLayout(right);
     filmstrip->addWidget(new QLabel("<b>ALBUM PAGES</b>"));
-    filmstrip->addWidget(pages);
+    filmstrip->addWidget(pages, 2);
+    addLayers(filmstrip);
     split->addWidget(right);
     pages->setWordWrap(true);
     pages->setSpacing(2);
@@ -550,6 +657,8 @@ public:
     connect(pages, &QListWidget::currentRowChanged, this, [&](int i) {
       if (i >= 0) {
         canvas->sheet = i;
+        canvas->cancel();
+        rebuildLayers();
         canvas->selected = -1;
         canvas->element = -1;
         canvas->ghost = {};
@@ -709,6 +818,7 @@ public:
         editMenu, "Title",
         [&] {
           bool ok;
+          require(!sheet().heading.locked, "Unlock the title layer first.");
           auto text =
               QInputDialog::getText(this, "Sheet title", "Text",
                                     QLineEdit::Normal, sheet().title, &ok);
@@ -724,7 +834,8 @@ public:
           all ? "Face-aware crop • album…" : "Face-aware crop • selection",
           [this, all] {
             if (!all)
-              require(!sheet().locked && !frame().pinned,
+              require(!sheet().locked && !frame().layer.locked &&
+                          !frame().pinned,
                       "Unlock the sheet and unpin the frame first.");
             Book proposed = b;
             QMap<QString, QList<QRectF>> cache;
@@ -743,7 +854,8 @@ public:
                 continue;
               for (int j = 0; j < s.frames.size(); j++) {
                 auto &f = s.frames[j];
-                if (f.pinned || (!all && j != canvas->selected))
+                if (f.layer.locked || f.pinned ||
+                    (!all && j != canvas->selected))
                   continue;
                 if (all && (f.x != .5 || f.y != .5 || f.zoom != 1))
                   continue;
@@ -826,17 +938,22 @@ public:
             if (review.exec() == QDialog::Accepted)
               edit([&] { b = proposed; }, true);
           });
-    action(editMenu, "Pin / unpin frame",
-           [&] { edit([&] { frame().pinned = !frame().pinned; }); });
+    action(editMenu, "Pin / unpin frame", [&] {
+      edit([&] {
+        require(!frame().layer.locked, "Unlock this layer first.");
+        frame().pinned = !frame().pinned;
+      });
+    });
     action(
         editMenu, "Remove selection",
         [&] {
           edit([&] {
+            require(!sheet().fixed(canvas->key()), "Unlock this layer first.");
             if (canvas->element >= 0) {
               sheet().elements.removeAt(canvas->element);
               return;
             }
-            require(!frame().pinned, "Unpin first");
+            require(!frame().layer.locked && !frame().pinned, "Unpin first");
             sheet().frames.removeAt(canvas->selected);
             sheet().layout.clear();
           });
@@ -922,23 +1039,40 @@ public:
     auto inspect = [this](int insert) {
       Book next = b;
       if (properties(this, next, canvas->sheet, canvas->selected,
-                     canvas->element, insert))
+                     canvas->element, insert)) {
+        int k = insert >= 0 ? -int(next.sheets[canvas->sheet].elements.size())
+                            : canvas->key();
+        if (insert >= 0) {
+          auto &s = next.sheets[canvas->sheet];
+          auto order = s.stack();
+          order.removeAll(k);
+          order << k;
+          for (int j = 0; j < order.size(); j++)
+            s.layer(order[j]).z = j;
+        }
         edit([&] { b = next; });
+        focusLayer(k);
+      }
     };
     tool("Text", "T", [inspect] { inspect(0); });
     tool("Shapes", "◯", [inspect] { inspect(3); });
     tool("Properties / opacity", "◐", [inspect] { inspect(-1); }, "Ctrl+E");
     canvas->inspect = [this, inspect] { run([&] { inspect(-1); }); };
-    canvas->moveItem = [this](QRect rect) {
+    canvas->moveItem = [this](QRect r, double angle) {
       run([&] {
+        int k = canvas->key();
+        if (!k)
+          return;
         edit([&] {
-          if (canvas->element >= 0)
-            sheet().elements[canvas->element].rect = rect;
-          else {
-            require(!frame().pinned, "Unpin before moving.");
-            frame().rect = rect;
-          }
+          auto &s = sheet();
+          require(!s.fixed(k), "Unlock layer first.");
+          if (k < 0)
+            s.elements[-k - 1].rect = r;
+          else
+            s.frames[k - 1].rect = r;
+          s.layer(k).angle = angle;
         });
+        focusLayer(k);
       });
     };
     tool(
@@ -955,32 +1089,73 @@ public:
     tool(
         "Guides", "⌗", [&] { edit([&] { b.guides = !b.guides; }, true); },
         "Ctrl+;");
-    action(design, "Select text or shape…", [&] {
-      QStringList names;
-      for (auto &e : sheet().elements)
-        names << QString("%1   %2")
-                     .arg(names.size() + 1)
-                     .arg(e.type < 3 ? e.text.left(30) : "Shape");
-      require(!names.empty(), "No text or shapes on this sheet.");
-      bool ok;
-      auto name = QInputDialog::getItem(this, "Elements", "Select a layer",
-                                        names, 0, false, &ok);
-      if (ok) {
-        canvas->element = names.indexOf(name);
-        canvas->selected = -1;
-        canvas->update();
+    canvas->guideChange = [this](int index, QLineF g) {
+      run([&] {
+        edit([&] {
+          auto &ls = sheet().lines;
+          if (g.isNull()) {
+            if (index >= 0)
+              ls.removeAt(index);
+            return;
+          }
+          require(index >= 0 || ls.size() < 256, "Guide limit reached");
+          auto center = canvas->project(QRectF(canvas->paper()).center(), g);
+          require(canvas->paper()
+                      .adjusted(-b.width, -b.height, b.width, b.height)
+                      .contains(center.toPoint()),
+                  "Keep guides close to the sheet.");
+          auto direction = g.unitVector().p2() - g.p1();
+          g = QLineF(center, center + direction * 10000);
+          if (index < 0)
+            ls << g;
+          else
+            ls[index] = g;
+          b.guides = true;
+        });
+      });
+    };
+    tool("Add guide", "╱", [&] {
+      QDialog d(this);
+      d.setWindowTitle("Add a guide");
+      QFormLayout form(&d);
+      QDoubleSpinBox x, y, a;
+      for (auto spin : {&x, &y}) {
+        spin->setDecimals(4);
+        spin->setSuffix(" " + units[b.unit]);
+      }
+      x.setMaximum(b.span(canvas->sheet) / factor(b.unit));
+      y.setMaximum(b.height / factor(b.unit));
+      x.setValue(x.maximum() / 2);
+      y.setValue(y.maximum() / 2);
+      a.setRange(-180, 180);
+      a.setSuffix("°");
+      form.addRow("Position X", &x);
+      form.addRow("Position Y", &y);
+      form.addRow("Angle clockwise", &a);
+      form.addRow(new QLabel("Drag from rulers for straight guides.\nCtrl-drag "
+                             "for any angle. Right-click to delete."));
+      QDialogButtonBox controls(QDialogButtonBox::Ok |
+                                QDialogButtonBox::Cancel);
+      form.addRow(&controls);
+      connect(&controls, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+      connect(&controls, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+      if (d.exec()) {
+        QPointF pt(x.value() * factor(b.unit), y.value() * factor(b.unit));
+        canvas->guideChange(
+            -1, QLineF::fromPolar(10000, -a.value()).translated(pt));
       }
     });
-    for (bool up : {true, false})
-      action(design, up ? "Bring to front" : "Send behind other overlays",
-             [this, up] {
-               edit([&] {
-                 require(canvas->element >= 0, "Select text or a shape first.");
-                 auto &items = sheet().elements;
-                 items.move(canvas->element, up ? items.size() - 1 : 0);
-               });
-             });
-
+    action(design, "Clear sheet guides",
+           [&] { edit([&] { sheet().lines.clear(); }); });
+    action(
+        design, "Duplicate selected layer", [this] { layerAction("Copy"); },
+        "Ctrl+D");
+    action(
+        design, "Show / hide layer", [this] { layerAction("Visible"); },
+        "Ctrl+Shift+H");
+    action(
+        design, "Lock / unlock layer", [this] { layerAction("Lock"); },
+        "Ctrl+Shift+L");
     auto timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, [&] {
       if (dirty)
@@ -993,7 +1168,8 @@ public:
     });
     timer->start(60000);
     refresh();
-    if (QFile::exists(recovery) &&
+    if (!QCoreApplication::arguments().contains("--smoke") &&
+        QFile::exists(recovery) &&
         QMessageBox::question(this, "Recovery",
                               "Restore the last autosaved album?") ==
             QMessageBox::Yes)
@@ -1007,6 +1183,16 @@ public:
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
   Studio w;
+  if (app.arguments().contains("--smoke") &&
+      qEnvironmentVariableIsSet("OMEGA_UI_TEST") &&
+      QFile::exists("layers.ophoto")) {
+    try {
+      w.smokeLayers("layers.ophoto");
+    } catch (std::exception &e) {
+      qCritical() << e.what();
+      return 1;
+    }
+  }
   w.show();
   if (app.arguments().contains("--smoke") &&
       qEnvironmentVariableIsSet("OMEGA_UI_TEST"))

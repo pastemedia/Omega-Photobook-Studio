@@ -143,8 +143,9 @@ void apply(Spread &sheet, const Choice &best, const QList<Frame> &frames,
   }
 }
 bool protectedSheet(const Spread &s) {
-  return s.locked || std::any_of(s.frames.cbegin(), s.frames.cend(),
-                                 [](const Frame &f) { return f.pinned; });
+  return s.locked ||
+         std::any_of(s.frames.cbegin(), s.frames.cend(),
+                     [](const Frame &f) { return f.pinned || f.layer.locked; });
 }
 } // namespace
 QList<Spread> Book::alternatives(int index, const WeddingOptions &o) const {
@@ -179,12 +180,14 @@ Book Book::wedding(const WeddingOptions &o) const {
   QList<int> available;
   for (int i = 0; i < sheets.size(); i++) {
     const auto &s = sheets[i];
-    bool keep = !s.elements.empty() || i == 0 || i == sheets.size() - 1 ||
-                protectedSheet(s) || !s.title.isEmpty() ||
-                !s.subtitle.isEmpty() || (o.unusedOnly && !s.frames.empty());
+    bool keep = !s.lines.empty() || s.heading.locked || !s.elements.empty() ||
+                i == 0 || i == sheets.size() - 1 || protectedSheet(s) ||
+                !s.title.isEmpty() || !s.subtitle.isEmpty() ||
+                (o.unusedOnly && !s.frames.empty());
     for (auto &f : s.frames)
-      keep |= f.fade.mode != 0 || f.fade.start != 100 || !f.caption.isEmpty() ||
-              f.zoom != 1 || f.x != .5 || f.y != .5;
+      keep |= f.layer.angle != 0 || f.layer.hidden || !f.layer.name.isEmpty() ||
+              f.layer.z != 0 || f.fade.mode != 0 || f.fade.start != 100 ||
+              !f.caption.isEmpty() || f.zoom != 1 || f.x != .5 || f.y != .5;
     if (keep) {
       for (auto &f : s.frames)
         used.insert(f.asset);
