@@ -59,6 +59,16 @@ struct Frame {
   QString id = uid();
   Fade fade;
   Layer layer;
+  // Normalized frame-local coordinates travel with the frame, not the asset.
+  QPolygonF mask;
+  QPolygonF outline() const {
+    if (mask.isEmpty())
+      return QPolygonF(QRectF(rect));
+    QTransform t;
+    t.translate(rect.x(), rect.y());
+    t.scale(rect.width(), rect.height());
+    return t.map(mask);
+  }
 };
 struct Spread {
   QString title;

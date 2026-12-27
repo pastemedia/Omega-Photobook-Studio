@@ -400,7 +400,8 @@ public:
       return QPolygonF(visualBounds(page(), k));
     auto &l = page().layer(k);
     auto r = page().bounds(k);
-    return rotation(r, l.angle, l.shear).map(QPolygonF(QRectF(r)));
+    return rotation(r, l.angle, l.shear)
+        .map(k > 0 ? page().frames.at(k - 1).outline() : QPolygonF(QRectF(r)));
   }
   void toggleSelection(int under) {
     auto items = ids();
@@ -577,7 +578,12 @@ public:
                      view);
       auto r = QRectF(cropDraft->rect);
       p.setPen(QPen(Qt::white, 2 / s));
-      p.drawRect(r);
+      auto edge = cropDraft->outline();
+      p.drawPolygon(edge);
+      QPainterPath clip;
+      clip.addPolygon(edge);
+      clip.closeSubpath();
+      p.setClipPath(clip, Qt::IntersectClip);
       p.setPen(QPen(QColor(255, 255, 255, 160), 1 / s));
       for (int i : {1, 2}) {
         double x = r.x() + i * r.width() / 3, y = r.y() + i * r.height() / 3;
@@ -821,10 +827,13 @@ public:
     for (int k : page().stack())
       if (k && (!photosOnly || k > 0) && !page().hidden(page().layer(k))) {
         auto r = page().bounds(k);
-        if (QRectF(r).contains(
-                rotation(r, page().layer(k).angle, page().layer(k).shear)
-                    .inverted()
-                    .map(pos)))
+        auto local = rotation(r, page().layer(k).angle, page().layer(k).shear)
+                         .inverted()
+                         .map(pos);
+        if (QRectF(r).contains(local) &&
+            (k < 0 || page().frames.at(k - 1).mask.isEmpty() ||
+             page().frames.at(k - 1).outline().containsPoint(local,
+                                                             Qt::OddEvenFill)))
           chosen = k;
       }
     return chosen;

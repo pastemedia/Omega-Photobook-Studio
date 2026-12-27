@@ -323,6 +323,13 @@ void Book::draw(QPainter &p, int i, bool preview) const {
         double scale = scaleFor(f, a.pixels);
         double w = f.rect.width() / scale / a.pixels.width() * im.width(),
                h = f.rect.height() / scale / a.pixels.height() * im.height();
+        if (!f.mask.isEmpty()) {
+          QPainterPath shape;
+          shape.addPolygon(f.outline());
+          shape.closeSubpath();
+          p.setRenderHint(QPainter::Antialiasing);
+          p.setClipPath(shape, Qt::IntersectClip);
+        }
         auto path = mount(s.layout, f.rect);
         p.save();
         if (!path.isEmpty()) {

@@ -67,26 +67,27 @@ QList<QRect> masonryGrid(QRect page, const QList<QSize> &photos, int columns,
 }
 
 Spread photoLayout(const Book &book, int sheet, int side, QList<Frame> input,
-                   bool full, int columns, int margin, int gap) {
+                   bool full, int columns, int margin, int gap, GridStyle style,
+                   int variant) {
   const auto &old = book.sheets.at(sheet);
   require(!old.locked, "Unlock this sheet first.");
   bool pair = book.span(sheet) > book.width;
-  require(side >= 0 && side <= 2 && (pair || side == 0) &&
+  require(side >= 0 && side <= 3 && (pair || side == 0) &&
               (!full || (pair && side == 0)),
           "Full spread requires two interior pages.");
   int pages = pair && !side ? 2 : 1;
+  int width = side == 3 ? book.span(sheet) : book.width;
   int start = side == 2 ? book.width : 0;
   Spread result = old;
   result.frames.clear();
   for (const auto &f : old.frames) {
-    if (f.rect.right() < start || f.rect.left() >= start + pages * book.width) {
+    if (f.rect.right() < start || f.rect.left() >= start + pages * width) {
       result.frames << f;
       continue;
     }
     require(!f.pinned && !old.blocked(f.layer),
             "Unlock and unpin affected photos first.");
-    require(f.rect.left() >= start &&
-                f.rect.right() < start + pages * book.width,
+    require(f.rect.left() >= start && f.rect.right() < start + pages * width,
             "Choose both pages to replace a crossing photo.");
   }
   require(full ? input.size() == 1
@@ -95,33 +96,39 @@ Spread photoLayout(const Book &book, int sheet, int side, QList<Frame> input,
                : QString("Choose %1–%2 photos for this area.")
                      .arg(pages)
                      .arg(pages * 12));
-  QList<QRect> boxes;
+  QList<Tile> tiles;
   if (full)
-    boxes << QRect(0, 0, book.span(sheet), book.height);
+    tiles.append(Tile{{0, 0, book.span(sheet), book.height}, {}});
   else {
     int index = 0;
     for (int p = 0; p < pages; ++p) {
       int count = (input.size() + pages - 1 - p) / pages;
+      QRect area(start + p * width, 0, width, book.height);
+      if (style != GridStyle::Masonry) {
+        tiles.append(creativeGrid(area, count, style, margin, gap, variant));
+        continue;
+      }
       QList<QSize> sizes;
       for (int j = 0; j < count; ++j) {
         auto it = book.assets.constFind(input.at(index++).asset);
         require(it != book.assets.cend(), "Missing photograph.");
         sizes << it->pixels;
       }
-      boxes.append(
-          masonryGrid({start + p * book.width, 0, book.width, book.height},
-                      sizes, columns, margin, gap));
+      for (auto box : masonryGrid(area, sizes, columns, margin, gap))
+        tiles.append(Tile{box, {}});
     }
   }
   for (int i = 0; i < input.size(); ++i) {
     auto &f = input[i];
     require(book.assets.contains(f.asset) && !old.hidden(f.layer),
             "Show the chosen photo first.");
-    f.rect = boxes.at(i);
+    f.rect = tiles.at(i).rect;
+    f.mask = tiles.at(i).mask;
     f.layer.angle = f.layer.shear = 0;
     result.frames << f;
   }
   result.layout =
-      full ? "Full spread" : QString("Masonry · %1").arg(input.size());
+      full ? "Full spread"
+           : gridNames.at(int(style)) + QString(" · %1").arg(input.size());
   return result;
 }

@@ -139,6 +139,7 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   mode.addTab("Page grids");
   mode.addTab("Full spread");
   mode.addTab("Masonry grid");
+  mode.addTab("Creative grids");
   mode.setTabEnabled(1, pair);
   mode.setTabToolTip(1, pair ? "One photo across the fold"
                              : "Available on interior spreads");
@@ -171,6 +172,44 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   list.setGridSize({172, 136});
   list.setMinimumSize(730, 445);
   box.addWidget(&list);
+  auto palette = new QWidget;
+  auto styles = new QHBoxLayout(palette);
+  styles->setContentsMargins(0, 0, 0, 0);
+  QButtonGroup choices;
+  palette->setStyleSheet(
+      "QToolButton{background:white;color:#274a42;border:1px solid "
+      "#ccdcd5;border-radius:6px;padding:5px} "
+      "QToolButton:checked{background:#d5ede2;border:2px solid #16765b} "
+      "QToolButton:hover{background:#e6f4ee}");
+  for (int k = 1; k < gridNames.size(); ++k) {
+    auto button = new QToolButton;
+    button->setText(gridNames[k]);
+    button->setCheckable(true);
+    button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    button->setIconSize({52, 42});
+    QPixmap icon(104, 84);
+    icon.fill(Qt::transparent);
+    QPainter p(&icon);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.scale(.001, .001);
+    for (const auto &tile :
+         creativeGrid({2000, 2000, 100000, 80000}, k == 4 ? 4 : 6, GridStyle(k),
+                      0, 4400, 0)) {
+      Frame f;
+      f.rect = tile.rect;
+      f.mask = tile.mask;
+      p.setBrush(QColor("#287263"));
+      p.drawPolygon(f.outline());
+    }
+    p.end();
+    button->setIcon(QIcon(icon));
+    choices.addButton(button, k);
+    styles->addWidget(button);
+  }
+  choices.button(1)->setChecked(true);
+  box.addWidget(palette);
   auto options = new QWidget;
   auto controls = new QHBoxLayout(options);
   controls->setContentsMargins(0, 0, 0, 0);
@@ -185,6 +224,9 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   auto total = number("Photos", 1, 24, 6);
   auto columns = number("Columns / page", 0, 6, 0);
   columns->setSpecialValueText("Auto");
+  auto columnLabel = controls->itemAt(2)->widget();
+  auto variation = number("Variation", 1, 4, 1);
+  auto variantLabel = controls->itemAt(4)->widget();
   int shortest = qMin(b.width, b.height);
   auto margin = measure(b.unit, shortest / 25, shortest / 3);
   auto gap = measure(b.unit, shortest / 50, shortest / 4);
@@ -206,17 +248,24 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   QList<Frame> available;
   auto sync = [&] {
     bool full = mode.currentIndex() == 1, masonry = mode.currentIndex() == 2;
+    bool creative = mode.currentIndex() == 3;
+    palette->setVisible(creative);
+    for (auto widget : {columnLabel, static_cast<QWidget *>(columns)})
+      widget->setVisible(masonry);
+    for (auto widget : {variantLabel, static_cast<QWidget *>(variation)})
+      widget->setVisible(creative);
     side.setEnabled(!full && pair);
-    style.setVisible(!full && !masonry);
+    style.setVisible(mode.currentIndex() == 0);
     hero->setVisible(full);
-    options->setVisible(masonry);
-    list.setVisible(!full && !masonry);
-    preview->setVisible(full || masonry);
-    if (!full && !masonry)
+    options->setVisible(masonry || creative);
+    list.setVisible(mode.currentIndex() == 0);
+    preview->setVisible(mode.currentIndex() != 0);
+    if (mode.currentIndex() == 0)
       return;
     available.clear();
     int start = side.currentIndex() == 2 ? b.width : 0;
-    int width = side.currentIndex() == 0 ? b.span(i) : b.width;
+    int width = side.currentIndex() == 0 || side.currentIndex() == 3 ? b.span(i)
+                                                                     : b.width;
     if (source.currentIndex() == 0) {
       for (const auto &f : std::as_const(s.frames))
         if (f.rect.left() < start + width && f.rect.right() >= start)
@@ -239,7 +288,7 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
       if (!source.currentIndex() && frame >= 0 && frame < available.size())
         hero->setCurrentIndex(frame);
     }
-    int limit = width == b.width ? 12 : 24;
+    int limit = pair && !side.currentIndex() ? 24 : 12;
     total->setMaximum(qMax(1, qMin(limit, int(available.size()))));
     total->setValue(source.currentIndex() == 2 ? qMin(8, int(available.size()))
                                                : int(available.size()));
@@ -279,10 +328,13 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
                 "library.");
       auto input = full ? QList<Frame>{available.at(hero->currentIndex())}
                         : available.mid(0, total->value());
-      return photoLayout(b, i, side.currentIndex(), input, full,
-                         columns->value(),
-                         qRound(margin->value() * factor(b.unit)),
-                         qRound(gap->value() * factor(b.unit)));
+      return photoLayout(
+          b, i, side.currentIndex(), input, full, columns->value(),
+          qRound(margin->value() * factor(b.unit)),
+          qRound(gap->value() * factor(b.unit)),
+          mode.currentIndex() == 3 ? GridStyle(choices.checkedId())
+                                   : GridStyle::Masonry,
+          variation->value() - 1);
     }
     Spread result = s;
     result.frames.clear();
@@ -318,6 +370,7 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
     for (int page = 0; page < count; page++)
       for (auto r : boxes) {
         auto f = input.takeFirst();
+        f.mask.clear();
         f.rect = r.translated(start + page * b.width, 0);
         result.frames << f;
       }
@@ -349,6 +402,16 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
                 : QString("Arrange %1 photos in upright frames. Other photos "
                           "on the chosen pages return to the library.")
                       .arg(total->value()));
+        if (mode.currentIndex() == 3) {
+          status.setText(
+              QString("%1   •   %2 photos   •   ")
+                  .arg(gridNames[choices.checkedId()])
+                  .arg(total->value()) +
+              (side.currentIndex() == 3
+                   ? "Frames can cross the fold. Check faces near the dashed "
+                     "guide."
+                   : "Double-click a photo on the canvas to adjust its crop."));
+        }
         ok->setEnabled(true);
         return;
       }
@@ -385,14 +448,28 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
     QObject::connect(cb, &QComboBox::currentIndexChanged, &d, suggest);
   QObject::connect(&list, &QListWidget::currentRowChanged, &d, validate);
   QObject::connect(&mode, &QTabBar::currentChanged, &d, [&](int tab) {
-    if (tab == 1) {
+    {
       QSignalBlocker block(side);
-      side.setCurrentIndex(0);
+      if (tab == 3 && pair) {
+        side.addItem("Across the fold");
+        auto n = source.currentIndex() == 1   ? keys.size()
+                 : source.currentIndex() == 2 ? unused.size()
+                                              : s.frames.size();
+        if (!side.currentIndex() && n <= 3)
+          side.setCurrentIndex(3);
+      } else if (side.count() > 3) {
+        if (side.currentIndex() == 3)
+          side.setCurrentIndex(0);
+        side.removeItem(3);
+      }
+      if (tab == 1)
+        side.setCurrentIndex(0);
     }
     suggest();
   });
   QObject::connect(hero, &QComboBox::currentIndexChanged, &d, validate);
-  for (auto spin : {columns, total})
+  QObject::connect(&choices, &QButtonGroup::idClicked, &d, validate);
+  for (auto spin : {columns, total, variation})
     QObject::connect(spin, &QSpinBox::valueChanged, &d, validate);
   for (auto spin : {gap, margin})
     QObject::connect(spin, &QDoubleSpinBox::valueChanged, &d, validate);

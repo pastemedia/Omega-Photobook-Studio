@@ -1,12 +1,20 @@
-# Omega Photobook Studio · 0.15 full spreads and masonry layouts
+# Omega Photobook Studio · 0.16 creative grids
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.15.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.16.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.15 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.16 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+
+## Creative grids
+
+Select photos in the library or use photos already placed on the sheet. Open **Design → Creative grids** (Ctrl+Shift+J) and choose **Circle slices**, **Polygonal**, **Asymmetric**, **Diagonal panels** or **Round tiles**. Try a different variation and adjust margin and gap in the live preview. Apply the layout and double-click a photo to refine its crop. Ctrl+Z undoes the layout.
+
+Use 1–12 photos on one page or across the fold. **Both pages** arranges 2–24 photos as two separate grids. **Across the fold** creates one continuous composition and can place faces on the seam. Check the dashed guide before applying. Unlock and unpin affected frames first.
+
+Shapes stay in place during photo swaps and can be reused in custom templates. Frame captions are clipped to the shape. Use a separate text layer for captions outside it.
 
 ## Full spreads and masonry
 
@@ -142,7 +150,7 @@ omega-photobook-cli export album.ophoto --preset lab-spreads --output delivery
 
 ## Constraints and remaining work
 
-- v6 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. Every minute, Studio attempts a separate local recovery snapshot for each changed album, including background tabs. Relaunch to review available snapshots. Run one editor instance at a time.
+- v6/v7 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. Every minute, Studio attempts a separate local recovery snapshot for each changed album, including background tabs. Relaunch to review available snapshots. Run one editor instance at a time.
 - Automatic event detection, culling, numerical ratings, perspective transforms, linked files, a durable edit journal, a disk catalog and bounded background workers remain pending. Larger libraries and high-resolution exports can block the UI. Qt uses installed fonts and local image plugins.
 - This is a proof workflow. Complete shop profile calibration, revision approval locking and independent standards validation before any production pilot. Validate on Windows and low-memory hardware. Complete distribution notices, dependency audit, SBOM, signed installer and operator acceptance before release.
 

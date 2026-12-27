@@ -905,6 +905,78 @@ int main(int argc, char **argv) {
     layouts.save("masonry.ophoto");
     require(Book::open("masonry.ophoto").sheets[1].frames.size() == 9,
             "Masonry round trip");
+    for (int style = 1; style <= 5; ++style)
+      for (int n = 1; n <= 12; ++n)
+        for (int variant = 0; variant < 4; ++variant)
+          for (QRect area :
+               {QRect(210000, 0, 210000, 210000), QRect(0, 0, 420001, 210003),
+                QRect(0, 0, 150000, 240000)}) {
+            int margin = variant % 2 ? 0 : 4500;
+            auto cells = creativeGrid(area, n, GridStyle(style), margin,
+                                      variant ? 2600 : 0, variant);
+            require(cells.size() == n, "Creative count");
+            QList<QPolygonF> outlines;
+            for (auto cell : cells) {
+              require(area.adjusted(margin, margin, -margin, -margin)
+                          .contains(cell.rect),
+                      "Creative trim");
+              Frame f;
+              f.rect = cell.rect;
+              f.mask = cell.mask;
+              auto polygon = f.outline();
+              auto center = QPointF();
+              for (auto p : polygon)
+                center += p;
+              center /= polygon.size();
+              require(polygon.containsPoint(center, Qt::OddEvenFill),
+                      "Empty tile");
+              for (const auto &other : outlines)
+                require(!other.containsPoint(center, Qt::OddEvenFill),
+                        "Overlapping tiles");
+              outlines << polygon;
+            }
+          }
+    Book geo;
+    geo.add("wide.png", bytes);
+    geo.add("tall.png", portraitBytes);
+    acceptLayout("creative-layout.png");
+    require(layoutPicker(nullptr, geo, 1,
+                         {wide, tall, wide, tall, wide, tall, wide, tall}, 3),
+            "Creative dialog");
+    const auto &slices = geo.sheets.at(1).frames;
+    require(slices.size() == 8 && slices.first().mask.size() > 70,
+            "Circle slices");
+    geo.save("shapes.ophoto");
+    auto restoredShapes = Book::open("shapes.ophoto");
+    require(restoredShapes.sheets[1].frames[0].mask == slices.first().mask &&
+                makeTemplate(restoredShapes).sheets[1].frames[0].mask ==
+                    slices.first().mask,
+            "Creative round trip");
+    swapFramePhotos(restoredShapes.sheets[1], 1, 2);
+    require(restoredShapes.sheets[1].frames[0].asset == tall &&
+                restoredShapes.sheets[1].frames[0].mask == slices.first().mask,
+            "Swap keeps slice");
+    QImage proofGrid(840, 420, QImage::Format_RGB32);
+    QPainter proofPainter(&proofGrid);
+    proofPainter.scale(.002, .002);
+    geo.draw(proofPainter, 1, false);
+    proofPainter.end();
+    require(proofGrid.pixelColor(300, 120).lightness() < 50 &&
+                proofGrid.pixelColor(380, 30).lightness() > 200,
+            "Slice rendering");
+    Canvas shaped;
+    shaped.book = &geo;
+    shaped.resize(950, 550);
+    shaped.show();
+    shaped.grab();
+    require(shaped.hit(shaped.view.map(QPointF(150000, 60000)), true) == 1 &&
+                !shaped.hit(shaped.view.map(QPointF(190000, 15000)), true) &&
+                !shaped.hit(shaped.view.map(QPointF(105000, 105000)), true),
+            "Shape hit testing");
+    require(photoLayout(geo, 1, 0, {slices.first()}, true, 0, 0, 0)
+                .frames.first()
+                .mask.isEmpty(),
+            "Reset mask on full spread");
     Book leftBook, rightBook;
     leftBook.add("wide.png", bytes);
     rightBook.add("tall.png", portraitBytes);

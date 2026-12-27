@@ -1033,8 +1033,10 @@ class Studio : public QMainWindow, private Document {
         }
         auto boxes = recipe(b.span(canvas->sheet), b.height, fs.size() + 1, 0);
         fs.append(Frame{key});
-        for (int i = 0; i < fs.size(); i++)
+        for (int i = 0; i < fs.size(); i++) {
+          fs[i].mask.clear();
           fs[i].rect = boxes[i];
+        }
       }
     });
   }
@@ -2239,6 +2241,9 @@ public:
     action(
         design, "Masonry grid…", [chooseLayout] { chooseLayout(2); },
         "Ctrl+Shift+M");
+    action(
+        design, "Creative grids…", [chooseLayout] { chooseLayout(3); },
+        "Ctrl+Shift+J");
     tool("Align", "⇥", [this] { arrange(); }, "Ctrl+Shift+A");
     editMenu->addSeparator();
     auto clipboardAction = [&](QString label, QString shortcut,

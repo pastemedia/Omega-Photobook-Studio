@@ -149,6 +149,7 @@ void put(zip_t *z, QString name, const QByteArray &bytes) {
 void Book::save(QString path) const {
   check();
   QJsonArray pages, library;
+  int version = 6;
   for (auto &s : sheets) {
     QJsonArray frames, items;
     for (auto &e : s.elements)
@@ -160,18 +161,26 @@ void Book::save(QString path) const {
                       {"color", e.color.name()},
                       {"points", e.points},
                       {"fade", alpha(e.fade)}});
-    for (auto &f : s.frames)
-      frames.append(
-          QJsonObject{{"id", f.id},
-                      {"asset", f.asset},
-                      {"rect", QJsonArray{f.rect.x(), f.rect.y(),
-                                          f.rect.width(), f.rect.height()}},
-                      {"x", f.x},
-                      {"y", f.y},
-                      {"zoom", f.zoom},
-                      {"caption", f.caption},
-                      {"fade", alpha(f.fade)},
-                      {"pinned", f.pinned}});
+    for (auto &f : s.frames) {
+      QJsonObject frame{{"id", f.id},
+                        {"asset", f.asset},
+                        {"rect", QJsonArray{f.rect.x(), f.rect.y(),
+                                            f.rect.width(), f.rect.height()}},
+                        {"x", f.x},
+                        {"y", f.y},
+                        {"zoom", f.zoom},
+                        {"caption", f.caption},
+                        {"fade", alpha(f.fade)},
+                        {"pinned", f.pinned}};
+      if (!f.mask.isEmpty()) {
+        version = 7;
+        QJsonArray polygon;
+        for (auto pt : f.mask)
+          polygon.append(QJsonArray{pt.x(), pt.y()});
+        frame.insert("mask", polygon);
+      }
+      frames.append(frame);
+    }
     pages.append(QJsonObject{{"id", s.id},
                              {"title", s.title},
                              {"layout", s.layout},
@@ -193,7 +202,7 @@ void Book::save(QString path) const {
                                {"event", a.event}});
   }
   auto json =
-      QJsonDocument(QJsonObject{{"version", 6},
+      QJsonDocument(QJsonObject{{"version", version},
                                 {"view", QJsonArray{unit, spacing, margin, grid,
                                                     guides, snap}},
                                 {"widthUm", width},
@@ -267,7 +276,7 @@ Book Book::open(QString path) {
   b.width = obj["widthUm"].toInt();
   b.height = obj["heightUm"].toInt();
   int version = obj["version"].toInt();
-  require((version >= 1 && version <= 6) && b.width >= 50000 &&
+  require((version >= 1 && version <= 7) && b.width >= 50000 &&
               b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
               obj["library"].isArray(),
           "Unsupported book");
@@ -351,6 +360,19 @@ Book Book::open(QString path) {
           a["caption"].toString(), a["pinned"].toBool(), id(a)});
       if (version >= 3)
         s.frames.last().fade = fade(a["fade"]);
+      if (version >= 7 && a.contains("mask")) {
+        auto points = a["mask"].toArray();
+        require(points.size() >= 3 && points.size() <= 400,
+                "Invalid photo mask size");
+        for (auto value : points) {
+          auto pair = value.toArray();
+          double x = pair.at(0).toDouble(-1), y = pair.at(1).toDouble(-1);
+          require(pair.size() == 2 && x >= 0 && x <= 1 && y >= 0 && y <= 1,
+                  "Invalid mask coordinates");
+          s.frames.last().mask.append(QPointF(x, y));
+        }
+        require(s.frames.last().mask.boundingRect().isValid(), "Empty mask");
+      }
     }
     if (version >= 4)
       restore(s, o["editing"].toObject());
