@@ -146,15 +146,31 @@ void put(zip_t *z, QString name, const QByteArray &bytes) {
   zip_set_file_compression(z, idx, ZIP_CM_STORE, 0);
 }
 } // namespace
+static QJsonArray decoration(Decoration a) {
+  return {a.style, a.ink.name(), a.opacity};
+}
+static Decoration readDecor(QJsonValue v) {
+  if (v.isUndefined())
+    return {};
+  auto a = v.toArray();
+  require(a.size() == 3, "Invalid decoration");
+  return {a[0].toInt(-1), QColor(a[1].toString()), a[2].toInt(-1)};
+}
 void Book::save(QString path) const {
   check();
   QJsonArray pages, library;
   int version = 6;
   for (auto &s : sheets) {
     QJsonArray frames, items;
+    if (s.paper.style || s.texture.style || s.border.style)
+      version = 8;
+    for (auto &e : s.elements)
+      if (e.type == 8)
+        version = 8;
     for (auto &e : s.elements)
       items.append(
           QJsonObject{{"type", e.type},
+                      {"motif", e.motif},
                       {"rect", QJsonArray{e.rect.x(), e.rect.y(),
                                           e.rect.width(), e.rect.height()}},
                       {"text", e.text},
@@ -172,8 +188,12 @@ void Book::save(QString path) const {
                         {"caption", f.caption},
                         {"fade", alpha(f.fade)},
                         {"pinned", f.pinned}};
+      if (f.trim.style) {
+        version = 8;
+        frame.insert("trim", decoration(f.trim));
+      }
       if (!f.mask.isEmpty()) {
-        version = 7;
+        version = qMax(version, 7);
         QJsonArray polygon;
         for (auto pt : f.mask)
           polygon.append(QJsonArray{pt.x(), pt.y()});
@@ -200,6 +220,9 @@ void Book::save(QString path) const {
                              {"editing", metadata(s)},
                              {"titleFade", alpha(s.titleFade)},
                              {"theme", s.theme},
+                             {"paper", decoration(s.paper)},
+                             {"texture", decoration(s.texture)},
+                             {"border", decoration(s.border)},
                              {"subtitle", s.subtitle},
                              {"locked", s.locked},
                              {"frames", frames}});
@@ -292,7 +315,7 @@ Book Book::open(QString path) {
   b.width = obj["widthUm"].toInt();
   b.height = obj["heightUm"].toInt();
   int version = obj["version"].toInt();
-  require((version >= 1 && version <= 7) && b.width >= 50000 &&
+  require((version >= 1 && version <= 8) && b.width >= 50000 &&
               b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
               obj["library"].isArray(),
           "Unsupported book");
@@ -358,6 +381,11 @@ Book Book::open(QString path) {
       s.priority = LayoutPriority(priority);
       s.subtitle = o["subtitle"].toString();
     }
+    if (version >= 8) {
+      s.paper = readDecor(o.value("paper"));
+      s.texture = readDecor(o.value("texture"));
+      s.border = readDecor(o.value("border"));
+    }
     if (version >= 3) {
       s.titleFade = fade(o["titleFade"]);
       require(o["elements"].isArray(), "Invalid elements");
@@ -372,6 +400,8 @@ Book Book::open(QString path) {
             QRect(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt()),
             a["text"].toString(), QColor(a["color"].toString()),
             a["points"].toDouble(), fade(a["fade"])});
+        if (version >= 8)
+          s.elements.last().motif = a["motif"].toInt();
       }
     }
     for (auto value : o["frames"].toArray()) {
@@ -389,6 +419,8 @@ Book Book::open(QString path) {
           a["caption"].toString(), a["pinned"].toBool(), id(a)});
       if (version >= 3)
         s.frames.last().fade = fade(a["fade"]);
+      if (version >= 8)
+        s.frames.last().trim = readDecor(a.value("trim"));
       if (version >= 7 && a.contains("mask")) {
         auto points = a["mask"].toArray();
         require(points.size() >= 3 && points.size() <= 400,

@@ -65,7 +65,7 @@ void ornament(QPainter &p, QPointF center, double radius, int motif,
 }
 } // namespace
 void weddingPaper(QPainter &p, int theme, int w, int h, bool pair,
-                  bool medallion) {
+                  bool medallion, bool edging) {
   p.save();
   p.setRenderHint(QPainter::Antialiasing);
   auto accent = QColor(themes().at(theme).accent);
@@ -76,87 +76,89 @@ void weddingPaper(QPainter &p, int theme, int w, int h, bool pair,
     p.translate(side * w, 0);
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(accent, unit * .0017));
-    QRectF border(m, m, w - 2 * m, h - 2 * m);
-    p.drawRect(border);
-    if (k == 1 || k == 0 || k == 5) {
-      double d = unit * (k == 1 ? .010 : .005);
-      p.setPen(QPen(accent, unit * (k == 1 ? .004 : .001)));
-      p.drawRect(border.adjusted(d, d, -d, -d));
-    }
-    for (auto c : {border.topLeft(), border.topRight(), border.bottomLeft(),
-                   border.bottomRight()}) {
-      p.setPen(Qt::NoPen);
-      p.setBrush(QColor(themes().at(theme).paper));
-      p.drawEllipse(c, m * .9, m * .9);
-      ornament(p, c, m * .88, k, accent);
-    }
-    for (int edge : {0, 1}) {
-      p.save();
-      p.translate(.5 * w, edge ? h - m : m);
-      if (k >= 2) {
+    if (edging) {
+      QRectF border(m, m, w - 2 * m, h - 2 * m);
+      p.drawRect(border);
+      if (k == 1 || k == 0 || k == 5) {
+        double d = unit * (k == 1 ? .010 : .005);
+        p.setPen(QPen(accent, unit * (k == 1 ? .004 : .001)));
+        p.drawRect(border.adjusted(d, d, -d, -d));
+      }
+      for (auto c : {border.topLeft(), border.topRight(), border.bottomLeft(),
+                     border.bottomRight()}) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(themes().at(theme).paper));
+        p.drawEllipse(c, m * .9, m * .9);
+        ornament(p, c, m * .88, k, accent);
+      }
+      for (int edge : {0, 1}) {
         p.save();
-        p.scale(unit, edge ? -unit : unit);
-        p.setPen(QPen(accent, .0016));
-        p.setBrush(Qt::NoBrush);
-        double length = .5 * w / unit - .17;
-        int cells = qMax(1, qRound(length / (k == 3 ? .085 : .035)));
-        double step = length / cells;
-        for (int sideSign : {-1, 1}) {
+        p.translate(.5 * w, edge ? h - m : m);
+        if (k >= 2) {
           p.save();
-          p.scale(sideSign, 1);
-          p.translate(.105, .012);
-          for (int j = 0; j < cells; ++j) {
-            double r = step * .5;
-            if (k == 2) {
-              p.drawLine(QPointF(0, 0), QPointF(step, 0));
-              for (int sign : {-1, 1}) {
-                QPainterPath leaf;
-                leaf.moveTo(0, 0);
-                leaf.quadTo(r, sign * .011, step * .77, sign * .008);
-                leaf.quadTo(r, 0, 0, 0);
-                p.fillPath(leaf, accent);
-              }
-            } else if (k == 3) {
-              QPainterPath loop;
-              loop.moveTo(0, -.012);
-              loop.quadTo(r, .023, step, -.012);
-              p.fillPath(loop, accent);
-              p.drawPath(loop);
-              p.setBrush(accent);
-              p.drawEllipse(QPointF(r, .009), .004, .004);
-            } else {
-              p.drawPolygon(
-                  QPolygonF{{0, 0}, {r, -.008}, {step, 0}, {r, .008}});
-              if (k == 5) {
-                p.fillRect(QRectF(r - .004, -.004, .008, .008), accent);
-                p.drawPolyline(QPolygonF{{0, .006}, {r, .014}, {step, .006}});
+          p.scale(unit, edge ? -unit : unit);
+          p.setPen(QPen(accent, .0016));
+          p.setBrush(Qt::NoBrush);
+          double length = .5 * w / unit - .17;
+          int cells = qMax(1, qRound(length / (k == 3 ? .085 : .035)));
+          double step = length / cells;
+          for (int sideSign : {-1, 1}) {
+            p.save();
+            p.scale(sideSign, 1);
+            p.translate(.105, .012);
+            for (int j = 0; j < cells; ++j) {
+              double r = step * .5;
+              if (k == 2) {
+                p.drawLine(QPointF(0, 0), QPointF(step, 0));
+                for (int sign : {-1, 1}) {
+                  QPainterPath leaf;
+                  leaf.moveTo(0, 0);
+                  leaf.quadTo(r, sign * .011, step * .77, sign * .008);
+                  leaf.quadTo(r, 0, 0, 0);
+                  p.fillPath(leaf, accent);
+                }
+              } else if (k == 3) {
+                QPainterPath loop;
+                loop.moveTo(0, -.012);
+                loop.quadTo(r, .023, step, -.012);
+                p.fillPath(loop, accent);
+                p.drawPath(loop);
+                p.setBrush(accent);
+                p.drawEllipse(QPointF(r, .009), .004, .004);
               } else {
-                p.drawLine(QPointF(0, -.008), QPointF(step, .008));
-                p.drawLine(QPointF(0, .008), QPointF(step, -.008));
+                p.drawPolygon(
+                    QPolygonF{{0, 0}, {r, -.008}, {step, 0}, {r, .008}});
+                if (k == 5) {
+                  p.fillRect(QRectF(r - .004, -.004, .008, .008), accent);
+                  p.drawPolyline(QPolygonF{{0, .006}, {r, .014}, {step, .006}});
+                } else {
+                  p.drawLine(QPointF(0, -.008), QPointF(step, .008));
+                  p.drawLine(QPointF(0, .008), QPointF(step, -.008));
+                }
               }
+              p.translate(step, 0);
             }
-            p.translate(step, 0);
+            p.restore();
           }
           p.restore();
         }
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(themes().at(theme).paper));
+        p.drawRect(QRectF(-unit * .089, -m * .92, unit * .178, m * 1.84));
+        p.setBrush(accent);
+        for (int i = -3; i <= 3; ++i) {
+          if (!i) {
+            ornament(p, {}, unit * .021, k, accent);
+            continue;
+          }
+          double x = unit * .025 * i, r = unit * (.010 - .0018 * qAbs(i));
+          if (k == 3 || k == 2)
+            p.drawEllipse(QPointF(x, 0), r, r);
+          else
+            p.drawPolygon(QPolygonF{{x - r, 0}, {x, -r}, {x + r, 0}, {x, r}});
+        }
         p.restore();
       }
-      p.setPen(Qt::NoPen);
-      p.setBrush(QColor(themes().at(theme).paper));
-      p.drawRect(QRectF(-unit * .089, -m * .92, unit * .178, m * 1.84));
-      p.setBrush(accent);
-      for (int i = -3; i <= 3; ++i) {
-        if (!i) {
-          ornament(p, {}, unit * .021, k, accent);
-          continue;
-        }
-        double x = unit * .025 * i, r = unit * (.010 - .0018 * qAbs(i));
-        if (k == 3 || k == 2)
-          p.drawEllipse(QPointF(x, 0), r, r);
-        else
-          p.drawPolygon(QPolygonF{{x - r, 0}, {x, -r}, {x + r, 0}, {x, r}});
-      }
-      p.restore();
     }
     if (medallion) {
       ornament(p, {w * .5, h * .37}, unit * .142, k, accent);

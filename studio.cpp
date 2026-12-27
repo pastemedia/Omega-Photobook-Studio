@@ -1,4 +1,5 @@
 #include "culling.h"
+#include "decor.h"
 #include "designer.h"
 #include "flipbook.h"
 #include "indian.h"
@@ -47,6 +48,15 @@ static QIcon commandIcon(const QString &name) {
     p.drawRoundedRect(2, 5, 20, 14, 1, 1);
     line(12, 5, 12, 19);
     line(12, 12, 22, 12);
+  }
+  if (name == "Assets") {
+    p.drawEllipse(QPoint(12, 12), 3, 3);
+    for (int i = 0; i < 8; ++i) {
+      p.translate(12, 12);
+      p.rotate(45);
+      p.translate(-12, -12);
+      p.drawEllipse(QRectF(10, 2, 4, 7));
+    }
   }
   if (name == "Auto design") {
     line(4, 20, 16, 8);
@@ -254,10 +264,11 @@ class Studio : public QMainWindow, private Document {
           name = s.title.isEmpty() ? "Title & ornaments" : s.title;
         else {
           auto &e = s.elements[-k - 1];
-          name = e.type < 3 ? e.text
-                            : QStringList{"Rectangle", "Ellipse", "Triangle",
-                                          "Rounded box", "Line"}
-                                  .at(e.type - 3);
+          name = e.type < 3
+                     ? e.text
+                     : QStringList{"Rectangle",   "Ellipse", "Triangle",
+                                   "Rounded box", "Line",    "Wedding clipart"}
+                           .at(e.type - 3);
         }
       }
       auto item = new QListWidgetItem(layers);
@@ -2500,6 +2511,23 @@ public:
         b.lab(dir + "/lab-spreads", 300);
     });
     auto design = menuBar()->addMenu("&Design");
+    action(
+        design, "Assets",
+        [this] {
+          Book next = b;
+          auto ids = canvas->ids();
+          int index = canvas->sheet;
+          if (assetGallery(this, next, index, ids)) {
+            bool added =
+                next.sheets[index].elements.size() > sheet().elements.size();
+            edit([&] { b = next; });
+            if (added)
+              focusLayer(-int(sheet().elements.size()));
+            else
+              canvas->selectIds(ids);
+          }
+        },
+        "Ctrl+Shift+W", true);
     auto workspace = menuBar()->addMenu("&Workspace");
     action(workspace, "Smart layouts", openIdeas, "Ctrl+R");
     auto commands = new QPushButton("Find command    Ctrl+K");

@@ -656,6 +656,10 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
   QPushButton color;
   type.addItems({"Heading", "Subheading", "Paragraph", "Rectangle", "Ellipse",
                  "Triangle", "Rounded rectangle", "Line"});
+  if (e.type == 8) {
+    type.addItem("Wedding clipart");
+    type.setEnabled(false);
+  }
   type.setCurrentIndex(e.type);
   if (object) {
     form.addRow("Element", &type);

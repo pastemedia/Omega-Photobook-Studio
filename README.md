@@ -1,12 +1,21 @@
-# Omega Photobook Studio · 0.20 Indian wedding library
+# Omega Photobook Studio · 0.21 Wedding design assets
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.20.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.21.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.20 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.21 opens project versions 1–8. Albums with custom backgrounds, textures, frames, borders or clipart use schema 8 and require Studio 0.21 or newer. Albums and templates with only shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+
+## Wedding design assets
+
+Open **Design → Assets** (Ctrl+Shift+W) for 44 built-in designs. Search across categories, save favourites on this computer and preview changes on the active sheet. Pick an accent from the album palette or choose a custom colour. Use **Cancel** to discard the preview or **Ctrl+Z** after applying a change.
+
+- **Backgrounds, textures and borders** stack independently. Each applies to both pages of the current spread or to one cover. A custom border replaces the Indian collection edging. Remove it to restore the original. Check text contrast after changing the background.
+- **Photo masks and frames** apply to selected photos or all photos on the sheet. The preview shows which option is active. Unlock, unpin and show all target frames first. Masks replace existing silhouettes. Use Undo to recover a previous mask. Custom grid cells keep their geometry and accept decorative frames only.
+- **Clipart** inserts an independent layer at your chosen corner or page centre. Drag, resize, rotate, group, recolour or delete it using the standard canvas and layer controls. Repeated inserts start in the same position.
+- Save the decorated album as a template to reuse its artwork without the original photos. Assets are drawn locally and require no downloads.
 
 ## Indian wedding library
 

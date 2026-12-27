@@ -1,4 +1,5 @@
 #include "album.h"
+#include "decor.h"
 #include "indian.h"
 #include "omega/foundation/geometry.hpp"
 #include "photo_detail.h"
@@ -149,6 +150,17 @@ QStringList Book::check(int ppi) const {
   QStringList issues;
   for (int i = 0; i < sheets.size(); i++) {
     auto &s = sheets[i];
+    auto valid = [](Decoration a, Art role) {
+      require(a.style >= 0 && a.style <= designs(role).size() &&
+                  a.ink.isValid() && a.opacity >= 0 && a.opacity <= 100,
+              "Invalid design asset");
+    };
+    valid(s.paper, Art::Paper);
+    valid(s.texture, Art::Texture);
+    valid(s.border, Art::Border);
+    for (const auto &f : s.frames)
+      if (f.trim.style)
+        valid(f.trim, Art::Trim);
     require(s.folders.size() <= 1024 && s.frames.size() < Spread::folderBase,
             "Too many layers");
     for (auto it = s.folders.cbegin(); it != s.folders.cend(); ++it)
@@ -169,8 +181,11 @@ QStringList Book::check(int ppi) const {
     if (!visible)
       issues << QString("Sheet %1 is blank").arg(i + 1);
     for (auto &e : s.elements)
-      require(e.type >= 0 && e.type <= 7 && e.points >= .01 &&
-                  e.points <= 500 && e.color.isValid() && e.rect.isValid() &&
+      require(e.type >= 0 &&
+                  (e.type <= 7 || (e.type == 8 && e.motif > 0 &&
+                                   e.motif <= designs(Art::Motif).size())) &&
+                  e.points >= .01 && e.points <= 500 && e.color.isValid() &&
+                  e.rect.isValid() &&
                   QRect(0, 0, span(i), height).contains(e.rect),
               "Invalid element");
     for (auto &e : s.elements)
@@ -301,9 +316,17 @@ void Book::draw(QPainter &p, int i, bool preview) const {
   const auto &style = themes().at(sheets[i].theme);
   p.fillRect(QRect(0, 0, span(i), height), QColor(style.paper));
   auto &s = sheets[i];
-  if (s.theme >= firstIndianTheme)
+  auto surface = [&](Art role, Decoration a) {
+    if (a.style)
+      for (int x = 0; x < span(i); x += width)
+        drawDecor(p, QRectF(x, 0, width, height), role, a);
+  };
+  surface(Art::Paper, s.paper);
+  surface(Art::Texture, s.texture);
+  if (s.theme >= firstIndianTheme &&
+      (!s.border.style || s.layout == "Keepsake"))
     weddingPaper(p, s.theme, width, height, span(i) > width,
-                 s.layout == "Keepsake");
+                 s.layout == "Keepsake", !s.border.style);
   auto label = [&](QPainter &p, QRect r, QString str, int size) {
     if (str.isEmpty())
       return;
@@ -342,7 +365,7 @@ void Book::draw(QPainter &p, int i, bool preview) const {
           p.setRenderHint(QPainter::Antialiasing);
           p.setClipPath(shape, Qt::IntersectClip);
         }
-        auto path = mount(s.layout, f.rect);
+        auto path = f.mask.isEmpty() ? mount(s.layout, f.rect) : QPainterPath();
         p.save();
         if (!path.isEmpty()) {
           p.setRenderHint(QPainter::Antialiasing);
@@ -370,6 +393,9 @@ void Book::draw(QPainter &p, int i, bool preview) const {
                   unit * .17, QColor(style.accent));
           p.restore();
         }
+        if (f.trim.style)
+          drawDecor(p, f.rect, Art::Trim, f.trim,
+                    path.isEmpty() ? f.outline() : path.toFillPolygon());
         int cap = f.rect.height() / 6;
         label(p, {f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(), cap},
               f.caption, qMin(cap / 2, height / 45));
@@ -443,7 +469,9 @@ void Book::draw(QPainter &p, int i, bool preview) const {
         p.setPen(Qt::NoPen);
         p.setBrush(e.color);
         auto r = e.rect;
-        if (e.type < 3) {
+        if (e.type == 8)
+          drawDecor(p, r, Art::Motif, {e.motif, e.color});
+        else if (e.type < 3) {
           drawType(&p, e);
         } else if (e.type == 3)
           p.drawRect(r);
@@ -462,6 +490,7 @@ void Book::draw(QPainter &p, int i, bool preview) const {
     }
     p.restore();
   }
+  surface(Art::Border, s.border);
   p.restore();
 }
 void Book::proof(QString path, bool spreads) const {

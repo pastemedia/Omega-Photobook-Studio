@@ -44,6 +44,11 @@ struct Typography {
   int weight = 0, align = 0, vertical = 0, tracking = 0, leading = 120;
   bool italic = false, underline = false;
 };
+struct Decoration {
+  int style=0;
+  QColor ink=QColor("#b48941");
+  int opacity=100;
+};
 struct Element {
   int type = 0;
   QRect rect;
@@ -54,6 +59,7 @@ struct Element {
   Layer layer{"", 2};
   Typography font;
   QList<QTextLayout::FormatRange> runs;
+  int motif=0;
 };
 QList<QRect> pageGrid(int width, int height, int count, int style);
 struct GridCell {
@@ -73,6 +79,7 @@ struct Frame {
   // Normalized frame-local coordinates travel with the frame, not the asset.
   QPolygonF mask;
   std::optional<GridCell> cell;
+  Decoration trim;
   QPolygonF outline() const {
     if (mask.isEmpty())
       return QPolygonF(QRectF(rect));
@@ -98,6 +105,7 @@ struct Spread {
   QMap<int, Layer> folders;
   bool reflow = false;
   LayoutPriority priority = LayoutPriority::Balanced;
+  Decoration paper, texture, border;
   // Photos use positive keys, overlays negative keys, the title group zero.
   Layer &layer(int k) {
     if (k >= folderBase)

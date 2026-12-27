@@ -16,6 +16,6 @@ struct CollectionSettings {
 };
 Book weddingCollection(const Book &source, const CollectionSettings &settings);
 void weddingPaper(QPainter &p, int theme, int width, int height, bool pair,
-                  bool medallion);
+                  bool medallion,bool edging=true);
 void weddingPlaceholder(QPainter &p, int theme, QRect r);
 std::optional<TemplateChoice> indianGallery(QWidget *, const Book &, int);
