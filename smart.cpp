@@ -145,7 +145,7 @@ QList<Suggestion> suggestions(const Book &book, int index,
     require(a != book.assets.cend() && !a->placeholder(),
             "Fill empty frames before using smart layouts.");
     photos << Photo{double(a->pixels.width()) / a->pixels.height(),
-                    a->favorite};
+                    a->featured()};
   }
   int edge = qMin(book.width, book.height);
   int margin = qBound(edge / 40, book.margin, edge / 10), gap = edge / 65;

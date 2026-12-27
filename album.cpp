@@ -85,13 +85,20 @@ QList<QRect> recipe(int w, int h, int n, int v) {
 }
 void Book::draft(int seed) {
   require(seed >= 0 && !order.empty(), "Import photos first");
-  QStringList remaining = order;
+  QStringList remaining;
+  for (const auto &key : order)
+    if (!assets.constFind(key)->rejected() &&
+        !assets.constFind(key)->placeholder())
+      remaining << key;
+  require(!remaining.empty(),
+          "No eligible photographs. Review rejected photos first.");
   QList<int> free;
   for (int i = 0; i < sheets.size(); i++) {
     auto &s = sheets[i];
     bool keep = i == 0 || i == sheets.size() - 1 || s.locked;
     for (auto &f : s.frames)
-      keep |= f.pinned || !f.caption.isEmpty();
+      keep |= f.pinned || !f.caption.isEmpty() ||
+              assets.constFind(f.asset)->rejected();
     if (keep) {
       for (auto &f : s.frames)
         remaining.removeAll(f.asset);

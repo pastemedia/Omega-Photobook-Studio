@@ -111,7 +111,7 @@ Choice match(const Book &book, const QStringList &ids,
                                  double(sz.height()) / r.height());
       penalties[i][j] = loss * loss * 2 + .025 * qAbs(i - j) +
                         .4 * qMax(0., 1 - ppi / 250) +
-                        (photo.favorite ? 1.2 * (1 - area(r) / largest) : 0);
+                        (photo.featured() ? 1.2 * (1 - area(r) / largest) : 0);
     }
   }
   for (unsigned mask = 0; mask < unsigned(end); mask++) {
@@ -188,9 +188,10 @@ Book Book::wedding(const WeddingOptions &o) const {
                 !s.title.isEmpty() || !s.subtitle.isEmpty() ||
                 (o.unusedOnly && !s.frames.empty());
     for (auto &f : s.frames)
-      keep |= f.layer.angle != 0 || f.layer.hidden || !f.layer.name.isEmpty() ||
-              f.layer.z != 0 || f.fade.mode != 0 || f.fade.start != 100 ||
-              !f.caption.isEmpty() || f.zoom != 1 || f.x != .5 || f.y != .5;
+      keep |= assets.constFind(f.asset)->rejected() || f.layer.angle != 0 ||
+              f.layer.hidden || !f.layer.name.isEmpty() || f.layer.z != 0 ||
+              f.fade.mode != 0 || f.fade.start != 100 || !f.caption.isEmpty() ||
+              f.zoom != 1 || f.x != .5 || f.y != .5;
     if (keep) {
       for (auto &f : s.frames)
         used.insert(f.asset);
@@ -200,7 +201,8 @@ Book Book::wedding(const WeddingOptions &o) const {
   QStringList events;
   QMap<QString, QStringList> groups;
   for (auto &id : order)
-    if (!used.contains(id)) {
+    if (!used.contains(id) && !assets.constFind(id)->rejected() &&
+        !assets.constFind(id)->placeholder()) {
       auto name = assets.constFind(id)->event;
       if (!groups.contains(name))
         events << name;
@@ -248,7 +250,7 @@ Book Book::wedding(const WeddingOptions &o) const {
           }
           if (dp[pos].choice.layout.name == layout.name)
             cost += .32;
-          if (n == 1 && assets.constFind(group[0])->favorite)
+          if (n == 1 && assets.constFind(group[0])->featured())
             cost -= .65;
           if (n == 1 && !o.panorama && ids.size() > 1)
             cost += .35;

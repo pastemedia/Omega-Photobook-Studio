@@ -10,6 +10,7 @@ inline void require(bool pass, QString reason) {
   if (!pass)
     throw std::runtime_error(reason.toStdString());
 }
+enum class Pick { Unmarked, Keep, Reject };
 struct Asset {
   QString name;
   QByteArray bytes;
@@ -17,6 +18,11 @@ struct Asset {
   QImage proxy;
   bool favorite = false;
   QString event;
+  int stars = 0;
+  Pick pick = Pick::Unmarked;
+  bool soft = false, duplicate = false;
+  bool rejected() const { return pick == Pick::Reject; }
+  bool featured() const { return favorite || stars >= 4; }
   bool placeholder() const {
     return name == "Replace photo.png" &&
            bytes.contains("OmegaTemplatePlaceholder");

@@ -211,7 +211,11 @@ void Book::save(QString path) const {
     library.append(QJsonObject{{"id", key},
                                {"name", a.name},
                                {"favorite", a.favorite},
-                               {"event", a.event}});
+                               {"event", a.event},
+                               {"stars", a.stars},
+                               {"pick", int(a.pick)},
+                               {"soft", a.soft},
+                               {"duplicate", a.duplicate}});
   }
   auto json =
       QJsonDocument(QJsonObject{{"version", version},
@@ -316,6 +320,15 @@ Book Book::open(QString path) {
               "Invalid photo tags");
       b.assets[key].favorite = a["favorite"].toBool();
       b.assets[key].event = a["event"].toString();
+      int stars = a.contains("stars") ? a["stars"].toInt(-1) : 0;
+      int pick = a.contains("pick") ? a["pick"].toInt(-1) : 0;
+      require(stars >= 0 && stars <= 5 && pick >= 0 && pick <= 2,
+              "Invalid photo rating or flag");
+      auto &asset = b.assets[key];
+      asset.stars = stars;
+      asset.pick = Pick(pick);
+      asset.soft = a["soft"].toBool();
+      asset.duplicate = a["duplicate"].toBool();
     }
   }
   QSet<QString> ids;

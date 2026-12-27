@@ -154,7 +154,8 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
       used.insert(f.asset);
   QStringList unused;
   for (auto key : b.order)
-    if (!used.contains(key) && !b.assets.constFind(key)->placeholder())
+    if (!used.contains(key) && !b.assets.constFind(key)->placeholder() &&
+        !b.assets.constFind(key)->rejected())
       unused << key;
   source.addItems({"Rearrange placed photos",
                    QString("Use selected photos (%1)").arg(keys.size()),

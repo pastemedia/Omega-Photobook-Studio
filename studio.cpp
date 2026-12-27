@@ -1,3 +1,4 @@
+#include "culling.h"
 #include "designer.h"
 #include "flipbook.h"
 #include "layout_panel.h"
@@ -137,6 +138,7 @@ class Studio : public QMainWindow, private Document {
   LayoutPanel *ideas = new LayoutPanel;
   QTabWidget *inspector = new QTabWidget;
   QComboBox *libraryFilter = new QComboBox;
+  QComboBox *sortPhotos = new QComboBox;
   QPushButton *flowStatus = new QPushButton;
   QLabel *sheetName = new QLabel;
   QPushButton *cropQuick = new QPushButton("Crop");
@@ -828,14 +830,34 @@ class Studio : public QMainWindow, private Document {
                    ? photos->currentItem()->data(Qt::UserRole).toString()
                    : QString();
     photos->clear();
-    for (auto &id : b.order) {
+    auto display = b.order;
+    int sort = sortPhotos->currentIndex();
+    if (sort)
+      std::stable_sort(display.begin(), display.end(),
+                       [&](const QString &first, const QString &second) {
+                         const auto &x = b.assets.constFind(first).value(),
+                                    &y = b.assets.constFind(second).value();
+                         if (sort == 1)
+                           return x.stars > y.stars;
+                         return QString::compare(sort == 2 ? x.event : x.name,
+                                                 sort == 2 ? y.event : y.name,
+                                                 Qt::CaseInsensitive) < 0;
+                       });
+    for (const auto &id : std::as_const(display)) {
       auto &a = b.assets.constFind(id).value();
       if (a.placeholder())
         continue;
       ++photoCount;
       if ((libraryFilter->currentIndex() == 1 && used.contains(id)) ||
           (libraryFilter->currentIndex() == 2 && !a.favorite) ||
-          (libraryFilter->currentIndex() == 3 && !used.contains(id)))
+          (libraryFilter->currentIndex() == 3 && !used.contains(id)) ||
+          (libraryFilter->currentIndex() == 4 && a.pick != Pick::Keep) ||
+          (libraryFilter->currentIndex() == 5 && !a.rejected()) ||
+          (libraryFilter->currentIndex() == 6 && !a.duplicate) ||
+          (libraryFilter->currentIndex() == 7 && !a.soft) ||
+          (libraryFilter->currentIndex() == 8 && a.stars < 4) ||
+          (libraryFilter->currentIndex() == 9 && a.stars != 0) ||
+          (libraryFilter->currentIndex() == 10 && a.rejected()))
         continue;
       if (!a.name.contains(search->text(), Qt::CaseInsensitive) &&
           !a.event.contains(search->text(), Qt::CaseInsensitive))
@@ -846,12 +868,23 @@ class Studio : public QMainWindow, private Document {
       icon.addPixmap(photoImage, QIcon::Selected);
       auto item = new QListWidgetItem(
           icon,
-          (a.favorite ? QString("★ ") : QString()) +
+          (a.rejected()           ? QString("✕ ")
+           : a.pick == Pick::Keep ? QString("● ")
+                                  : QString()) +
+              (a.stars ? QString::number(a.stars) + "★ " : QString()) +
+              (a.favorite ? QString("♥ ") : QString()) +
               (used.contains(id) ? "✓ " : "") + a.name +
               (a.event.isEmpty() ? QString() : "\n" + a.event),
           photos);
       item->setData(Qt::UserRole, id);
-      item->setToolTip(a.name + "  " + a.event);
+      item->setToolTip(a.name + "  " + a.event +
+                       QString("\n%1 × %2   ·   %3 stars")
+                           .arg(a.pixels.width())
+                           .arg(a.pixels.height())
+                           .arg(a.stars) +
+                       (a.soft ? "   ·   Possible blur" : "") +
+                       (a.duplicate ? "   ·   Similar image" : "") +
+                       (a.rejected() ? "   ·   Rejected" : ""));
       if (id == key)
         photos->setCurrentItem(item);
     }
@@ -918,13 +951,14 @@ class Studio : public QMainWindow, private Document {
     run([&] {
       QStringList keys = paths.empty() ? chosenPhotos() : QStringList{};
       QList<int> placed;
+      int duplicates = 0;
       edit([&] {
         for (auto path : paths) {
           QFile f(path);
           require(QFileInfo(path).isFile() && f.open(QIODevice::ReadOnly) &&
                       f.size() <= 128 * 1024 * 1024,
                   "Cannot open " + path);
-          keys << b.add(path, f.readAll());
+          keys << importPhoto(b, path, f.readAll(), duplicates);
         }
         keys.removeDuplicates();
         placed = placePhotos(b, canvas->sheet, target, point, keys);
@@ -936,8 +970,11 @@ class Studio : public QMainWindow, private Document {
       done = true;
       statusBar()->showMessage(
           QString("%1 placed   •   %2 extra in library   •   Ctrl+Z to undo")
-              .arg(placed.size())
-              .arg(keys.size() - placed.size()),
+                  .arg(placed.size())
+                  .arg(keys.size() - placed.size()) +
+              (duplicates ? QString("   •   %1 existing originals reused")
+                                .arg(duplicates)
+                          : QString()),
           6000);
     });
     return done;
@@ -1252,6 +1289,45 @@ class Studio : public QMainWindow, private Document {
     statusBar()->showMessage(
         "Drag photos onto frames or choose Auto fill placeholders.", 8000);
   }
+  void reviewLibrary() {
+    Book draft = b;
+    if (!photoManager(this, draft))
+      return;
+    edit([&] { b = draft; }, true);
+    statusBar()->showMessage(
+        "Photo review applied   •   Originals preserved   •   Ctrl+Z to undo",
+        6500);
+  }
+  void rateLibrary(int value) {
+    auto ids = chosenPhotos();
+    require(!ids.empty(), "Select photos to rate.");
+    edit(
+        [&] {
+          for (auto &id : ids)
+            b.assets[id].stars = value;
+        },
+        true);
+    QSet<QString> keep(ids.begin(), ids.end());
+    photos->clearSelection();
+    for (int i = 0; i < photos->count(); ++i)
+      if (keep.contains(photos->item(i)->data(Qt::UserRole).toString()))
+        photos->item(i)->setSelected(true);
+    statusBar()->showMessage(
+        QString("%1 photos   •   %2 stars   •   Ctrl+Z to undo")
+            .arg(ids.size())
+            .arg(value),
+        4000);
+  }
+  QString importPhoto(Book &book, const QString &path, const QByteArray &data,
+                      int &duplicates) {
+    auto size = book.order.size();
+    QString key = book.add(path, data);
+    if (book.order.size() == size)
+      ++duplicates;
+    else
+      book.assets[key].event = eventFromPath(path);
+    return key;
+  }
   void importPhotos() {
     auto paths = QFileDialog::getOpenFileNames(
         this, "Import photographs", {},
@@ -1262,6 +1338,7 @@ class Studio : public QMainWindow, private Document {
                              this);
     progress.setWindowModality(Qt::ApplicationModal);
     QStringList failed;
+    int duplicates = 0;
     Book next = b;
     for (int i = 0; i < paths.size(); i++) {
       progress.setValue(i);
@@ -1271,13 +1348,20 @@ class Studio : public QMainWindow, private Document {
       try {
         require(f.open(QIODevice::ReadOnly) && f.size() <= 128 * 1024 * 1024,
                 "File inaccessible");
-        next.add(paths[i], f.readAll());
+        importPhoto(next, paths[i], f.readAll(), duplicates);
       } catch (...) {
         failed << QFileInfo(paths[i]).fileName();
       }
     }
     progress.setValue(paths.size());
-    edit([&] { b = next; }, true);
+    int added = next.order.size() - b.order.size();
+    if (added)
+      edit([&] { b = next; }, true);
+    statusBar()->showMessage(QString("%1 imported   •   %2 exact duplicates "
+                                     "skipped   •   Ctrl+Shift+B to review")
+                                 .arg(added)
+                                 .arg(duplicates),
+                             12000);
     if (!failed.empty())
       QMessageBox::warning(this, "Skipped images", failed.join("\n"));
   }
@@ -1723,6 +1807,10 @@ public:
     connect(importButton, &QPushButton::clicked, this,
             [this] { run([&] { importPhotos(); }); });
     panel->addWidget(importButton);
+    auto reviewButton = new QPushButton("Review && auto cull");
+    reviewButton->setToolTip("Compare similar shots, check focus, rate and "
+                             "organise events   •   Ctrl+Shift+B");
+    panel->addWidget(reviewButton);
     auto fillButton = new QPushButton("▦   Auto fill placeholders");
     fillButton->setToolTip("Fill empty photo frames without rearranging the "
                            "design (Ctrl+Shift+F)");
@@ -1733,8 +1821,18 @@ public:
         "Drag photos onto a frame to replace or onto blank space to add.");
     search->setClearButtonEnabled(true);
     panel->addWidget(search);
-    libraryFilter->addItems({"All photos", "Unused", "Favourites", "Placed"});
-    panel->addWidget(libraryFilter);
+    libraryFilter->addItems({"All photos", "Unused", "Favourites", "Placed",
+                             "Kept", "Rejected", "Similar", "Soft", "4–5 stars",
+                             "Unrated", "Eligible"});
+    sortPhotos->addItems({"Import order", "Top rated", "Event", "Filename"});
+    auto libraryTools = new QHBoxLayout;
+    libraryFilter->setAccessibleName("Library filter");
+    sortPhotos->setAccessibleName("Sort library");
+    libraryTools->addWidget(libraryFilter);
+    libraryTools->addWidget(sortPhotos);
+    panel->addLayout(libraryTools);
+    connect(sortPhotos, &QComboBox::currentIndexChanged, this,
+            [this] { refresh(); });
     connect(libraryFilter, &QComboBox::currentIndexChanged, this,
             [this] { refresh(); });
     photos->setViewMode(QListView::IconMode);
@@ -1745,6 +1843,22 @@ public:
     photos->setTextElideMode(Qt::ElideMiddle);
     panel->addWidget(photos, 1);
     panel->addWidget(info);
+    auto ratings = new QHBoxLayout;
+    ratings->setSpacing(3);
+    for (int value = 0; value <= 5; ++value) {
+      auto button = new QPushButton(value ? QString::number(value) + "★" : "–");
+      button->setToolTip(value ? QString("Rate selection %1 stars").arg(value)
+                               : "Clear rating");
+      button->setStyleSheet("QPushButton{padding:5px 2px;}");
+      ratings->addWidget(button);
+      auto shortcut =
+          new QShortcut(QKeySequence(QString::number(value)), photos);
+      shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+      connect(shortcut, &QShortcut::activated, button, &QPushButton::click);
+      connect(button, &QPushButton::clicked, this,
+              [this, value] { run([&] { rateLibrary(value); }); });
+    }
+    panel->addLayout(ratings);
     auto favorite = new QPushButton("★   Toggle favorite");
     auto event = new QPushButton("Assign event…");
     favorite->setText("★ Favourite");
@@ -2076,6 +2190,11 @@ public:
     action(fileMenu, "Save album as template…", [&] { saveTemplate(); });
     fileMenu->addSeparator();
     action(fileMenu, "Import photos", [&] { importPhotos(); }, "Ctrl+I", true);
+    action(
+        album, "Review and auto cull…", [this] { reviewLibrary(); },
+        "Ctrl+Shift+B");
+    connect(reviewButton, &QPushButton::clicked, album->actions().last(),
+            &QAction::trigger);
     action(editMenu, "Undo", [this] { historyStep(false); }, "Ctrl+Z", true);
     action(editMenu, "Redo", [this] { historyStep(true); }, "Ctrl+Y");
     for (bool single : {true, false})

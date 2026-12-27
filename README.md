@@ -1,12 +1,24 @@
-# Omega Photobook Studio · 0.18 smart layouts
+# Omega Photobook Studio · 0.19 photo review
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.18.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.19.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.18 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.19 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+
+## Photo library and automatic culling
+
+Import photos with Ctrl+I. Byte-identical originals share one library entry even under different names. The status bar reports skipped copies. Use the library filter and sort controls to find unused photos, favourites, top ratings, kept or rejected photos, and possible duplicates and blur. Search matches event names too. Sort changes display order without changing the stored import order.
+
+Open **Review & auto cull** (Ctrl+Shift+B). Studio scans the album locally and proposes flags. Click a column to sort, select a row to inspect the photo and its closest group representative, or switch to a 2× centre view. Use Ctrl or Shift for batch selections. With the table focused, **P** keeps, **X** rejects, **U** clears the flag, **1–5** set stars and **0** clears a rating. Assign event edits the selected rows. The library also supports 0–5 shortcuts. Four and five stars earn the same layout priority as a favourite.
+
+- **Similar** compares orientation-corrected previews by aspect ratio, luminance pattern, average colour and pixel differences. Each match points to a representative. Sharpness, protection, rating and resolution influence which shot leads. Different crops or heavy edits may be missed.
+- **Soft** estimates edge strength on the preview. **Low detail** means insufficient evidence. Soft focus, smooth backgrounds, noise and motion can mislead the detector. If a similar group is entirely soft, the leading shot stays available for manual review. Check important faces on the original.
+- **Protected** applies to placed photos, favourites, high ratings and previous Keep decisions. Existing explicit Keep and Reject flags take precedence. Restore original flags discards the proposed flag changes for this review.
+- **Events** use recognised keywords in imported filenames and their immediate folders, including Mehendi, Haldi, Sangeet and Reception. When reviewing untagged photos, classic JPEG/TIFF EXIF DateTimeOriginal timestamps can group them by day and gaps over 90 minutes. Existing labels are preserved. Unknown photos without a usable time remain unlabelled. This is rule-based classification without visual scene recognition.
+- **Apply review** commits decisions across the entire album, including filtered-out rows. Cancel leaves the album unchanged. Ctrl+Z undoes the review. Rejection never deletes an original or removes it from a spread. Auto design, unused-photo grids and automatic placeholder filling skip rejected photos. You can still place them explicitly. Save with 0.19 or newer to retain ratings, findings and decisions.
 
 ## Workspace and smart layouts
 
@@ -172,7 +184,7 @@ omega-photobook-cli export album.ophoto --preset lab-spreads --output delivery
 ## Constraints and remaining work
 
 - v6/v7 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. Every minute, Studio attempts a separate local recovery snapshot for each changed album, including background tabs. Relaunch to review available snapshots. Run one editor instance at a time.
-- Automatic event detection, culling, numerical ratings, perspective transforms, linked files, a durable edit journal, a disk catalog and bounded background workers remain pending. Larger libraries and high-resolution exports can block the UI. Qt uses installed fonts and local image plugins.
+- Perspective transforms, linked files, a durable edit journal, a disk catalog and bounded background workers remain pending. Larger libraries and high-resolution exports can block the UI. Qt uses installed fonts and local image plugins.
 - This is a proof workflow. Complete shop profile calibration, revision approval locking and independent standards validation before any production pilot. Validate on Windows and low-memory hardware. Complete distribution notices, dependency audit, SBOM, signed installer and operator acceptance before release.
 
 ## Source and license

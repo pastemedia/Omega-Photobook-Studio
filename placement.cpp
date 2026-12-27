@@ -27,7 +27,7 @@ FillPlan planFill(const Book &book, int index, QStringList candidates,
   for (const auto &id : std::as_const(candidates)) {
     auto asset = book.assets.constFind(id);
     if (asset == book.assets.end() || excluded.contains(id) ||
-        asset->placeholder())
+        asset->placeholder() || (unusedOnly && asset->rejected()))
       continue;
     excluded.insert(id);
     pool.append(
