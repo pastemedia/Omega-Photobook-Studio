@@ -1,12 +1,23 @@
-# Omega Photobook Studio · 0.17 editable grids
+# Omega Photobook Studio · 0.18 smart layouts
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.17.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.18.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.17 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.18 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+
+## Workspace and smart layouts
+
+The left library filters by filename or event and can show unused, favourite or placed photos. On the right, **Pages** navigates and reorders spreads, **Layers** edits objects and **Layouts** suggests designs. Ctrl+K searches menu commands. F6 and F7 toggle the library and inspector, F8 hides or restores both, and F9 switches the workspace theme. Paper colours stay unchanged.
+
+1. Select photos on a blank spread, or open an existing sheet with **Ctrl+R**. Choose **On this sheet**, **Add library selection** or **Replace with selection**. Replacement removes the old frames from that sheet. Originals stay in the library.
+2. Select **Balanced**, **Least cropping** or **Feature favourites**. Compare up to five previews. Fit is the mean percentage of the originals that would be visible at default zoom. Balanced also scores relative frame size and starred images, so the highest-ranked preview can have a lower fit. Favourites are weighted when possible. Ranking uses dimensions and metadata locally. Review faces separately with the face-aware crop tool.
+3. Click **Compare** for larger previews, choose a card, then **Apply layout**. Double-clicking a sidebar preview applies it directly. Existing captions, crop anchors and zoom stay with reused frames. Smart layouts straighten photos, replace masks with rectangles and leave text and shapes in place. Check independent overlays before exporting.
+4. Leave **Reflow on add or remove** checked to enable automatic rearrangement on this sheet. Add photos by dropping into blank space or double-clicking a library photo with no frame selected. Adding, pasting, duplicating or deleting photos recomputes the top arrangement with the saved priority. Dropping on an existing photo replaces its contents and keeps the frame geometry. **Reflow on · Stop** freezes the current arrangement. Ctrl+Z reverses the entire edit including reflow.
+
+Smart layouts support 1–12 photos on covers and 1–24 on interior spreads. The engine preserves frame order, reserves room for the sheet title, and compares row and column partitions with different left/right counts. Photos stay on their own side of the fold. For one panoramic photo across both pages use Ctrl+Shift+P. Locked, pinned, hidden, grouped or unfilled photo frames block smart arrangement. Selecting a manual grid or wedding layout switches off reflow, as does saving a reusable template. Open and save with 0.18 or newer to keep reflow settings. For whole-album planning use **Auto design** (Ctrl+Shift+D).
 
 ## Editable grids
 

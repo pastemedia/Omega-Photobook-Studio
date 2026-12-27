@@ -194,6 +194,8 @@ void Book::save(QString path) const {
     pages.append(QJsonObject{{"id", s.id},
                              {"title", s.title},
                              {"layout", s.layout},
+                             {"reflow", s.reflow},
+                             {"layoutPriority", int(s.priority)},
                              {"elements", items},
                              {"editing", metadata(s)},
                              {"titleFade", alpha(s.titleFade)},
@@ -337,6 +339,10 @@ Book Book::open(QString path) {
                   o["layout"].isString() && o["subtitle"].isString(),
               "Unsupported wedding style");
       s.layout = o["layout"].toString();
+      s.reflow = o["reflow"].toBool();
+      int priority = o["layoutPriority"].toInt();
+      require(priority >= 0 && priority <= 2, "Invalid layout priority");
+      s.priority = LayoutPriority(priority);
       s.subtitle = o["subtitle"].toString();
     }
     if (version >= 3) {

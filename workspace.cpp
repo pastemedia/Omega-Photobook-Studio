@@ -50,6 +50,7 @@ Book makeTemplate(Book book) {
   for (auto &sheet : book.sheets) {
     sheet.id = uid();
     sheet.locked = false;
+    sheet.reflow = false;
     for (auto &folder : sheet.folders)
       folder.locked = false;
     for (auto &f : sheet.frames) {

@@ -438,6 +438,7 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
         f.rect = r.translated(start + page * b.width, 0);
         result.frames << f;
       }
+    result.reflow = false;
     result.layout = style.currentText() + QString(" · %1").arg(n);
     return result;
   };

@@ -5,6 +5,7 @@
 #include <QtWidgets>
 class Canvas : public QWidget {
 public:
+  bool dark = false;
   Book *book = nullptr;
   int sheet = 1, selected = -1, element = -1;
   QRect ghost, original;
@@ -549,7 +550,7 @@ public:
   }
   void paintEvent(QPaintEvent *) override {
     QPainter p(this);
-    p.fillRect(rect(), QColor("#dce3df"));
+    p.fillRect(rect(), QColor(dark ? "#101922" : "#e4ebef"));
     p.setRenderHint(QPainter::Antialiasing);
     int w = paper().width(), h = paper().height();
     double s = zoom * qMin((width() - 88.) / w, (height() - 88.) / h);
@@ -560,7 +561,8 @@ public:
     p.translate(centerPoint() + pan - QPointF(w * s / 2, h * s / 2));
     p.scale(s, s);
     view = p.transform();
-    p.fillRect(paper().translated(0, 4 / s), QColor("#c7d2cc"));
+    p.fillRect(paper().translated(0, 4 / s),
+               QColor(dark ? "#080f15" : "#c5cfd5"));
     QString feedback;
     bool invalid = false;
     if (cropDraft) {
@@ -635,12 +637,35 @@ public:
         page().title.isEmpty()) {
       p.save();
       p.resetTransform();
-      p.setPen(QColor("#28564b"));
-      p.drawText(rect().translated(w > book->width ? -int(w * s * .25) : 0, 0),
-                 Qt::AlignCenter,
-                 book->assets.empty()
-                     ? "Drop photos here or import from your computer"
-                     : "Drag photos here or choose Page layouts");
+      auto bounds = view.mapRect(QRectF(0, 0, book->width, h));
+      if (bounds.width() >= 160 && bounds.height() >= 140) {
+        p.setClipRect(bounds);
+        p.translate(bounds.center());
+        p.setPen(QPen(QColor("#23775f"), 2, Qt::SolidLine, Qt::RoundCap,
+                      Qt::RoundJoin));
+        p.setBrush(QColor("#e5f3eb"));
+        p.drawRoundedRect(QRectF(-23, -55, 46, 34), 5, 5);
+        p.drawEllipse(QPointF(10, -45), 3., 3.);
+        p.drawPolyline(
+            QPolygonF{{-22, -28}, {-9, -41}, {4, -29}, {12, -35}, {22, -26}});
+        QFont title = font();
+        title.setBold(true);
+        title.setPixelSize(16);
+        p.setFont(title);
+        p.setPen(QColor("#22493e"));
+        p.drawText(QRectF(-150, -11, 300, 28), Qt::AlignCenter,
+                   "Drop photos here");
+        title.setBold(false);
+        title.setPixelSize(12);
+        p.setFont(title);
+        p.setPen(QColor("#516b64"));
+        p.drawText(
+            QRectF(-bounds.width() / 2 + 12, 20, bounds.width() - 24, 48),
+            Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
+            book->assets.empty()
+                ? "Import photos with Ctrl+I to get started"
+                : "Select library photos to preview smart layouts");
+      }
       p.restore();
     }
     if (book->grid) {
@@ -676,9 +701,9 @@ public:
     if (marquee || (!many.empty() && (handle < 0 || !ghost.isValid())))
       paintSelection(p);
     p.resetTransform();
-    p.fillRect(0, 0, width(), 20, QColor("#f6f8f6"));
-    p.fillRect(0, 0, 20, height(), QColor("#f6f8f6"));
-    p.setPen(QColor("#547167"));
+    p.fillRect(0, 0, width(), 20, QColor(dark ? "#253847" : "#f6f8f6"));
+    p.fillRect(0, 0, 20, height(), QColor(dark ? "#253847" : "#f6f8f6"));
+    p.setPen(QColor(dark ? "#afc6cb" : "#547167"));
     QFont f = font();
     f.setPixelSize(10);
     p.setFont(f);

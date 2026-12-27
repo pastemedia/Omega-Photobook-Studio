@@ -137,6 +137,7 @@ Spread photoLayout(const Book &book, int sheet, int side, QList<Frame> input,
     f.layer.angle = f.layer.shear = 0;
     result.frames << f;
   }
+  result.reflow = false;
   result.layout =
       full ? "Full spread"
            : gridNames.at(int(style)) + QString(" · %1").arg(input.size());

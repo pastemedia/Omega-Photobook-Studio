@@ -2,6 +2,7 @@
 #include "flipbook.h"
 #include "masonry.h"
 #include "placement.h"
+#include "smart.h"
 #include "spread_list.h"
 #include "tools_ui.h"
 #include "workspace.h"
@@ -852,6 +853,84 @@ int main(int argc, char **argv) {
                     "Masonry gap");
         }
       }
+    {
+      Book smart;
+      smart.add("wide.png", bytes);
+      smart.add("tall.png", portraitBytes);
+      smart.assets[wide].favorite = true;
+      for (int page : {0, 1}) {
+        for (int n = 1; n <= (page ? 24 : 12); ++n) {
+          auto &spread = smart.sheets[page];
+          spread.frames << Frame{n % 3 ? wide : tall};
+          spread.title = "In bloom";
+          auto ranked = suggestions(smart, page);
+          if (n == 8 || n == 12) {
+            spread.priority = LayoutPriority::LeastCrop;
+            auto natural = suggestions(smart, page);
+            require(natural.first().fit >= ranked.first().fit,
+                    "Least crop priority");
+            for (const auto &option : natural)
+              require(option.fit <= natural.first().fit, "Largest fit first");
+            spread.priority = LayoutPriority::Favourites;
+            auto star = suggestions(smart, page);
+            require(star.first().sheet.priority == LayoutPriority::Favourites,
+                    "Feature favourites");
+            spread.priority = LayoutPriority::Balanced;
+          }
+          require(ranked.size() >= 2 && ranked.size() <= 5, "Choice count");
+          double last = -1;
+          for (const auto &choice : ranked) {
+            require(choice.cost >= last && choice.fit > 0 && choice.fit <= 100,
+                    "Rank order");
+            last = choice.cost;
+            QList<QRect> previous;
+            for (int j = 0; j < n; ++j) {
+              auto &photo = choice.sheet.frames.at(j);
+              auto r = photo.rect;
+              require(photo.id == spread.frames.at(j).id &&
+                          QRect(0, 0, smart.span(page),
+                                smart.height - smart.height / 6)
+                              .contains(r) &&
+                          (r.right() < smart.width || r.x() >= smart.width),
+                      "Frame identity, title and fold");
+              for (auto box : previous)
+                require(!box.intersects(r), "Overlapping smart frames");
+              previous << r;
+            }
+          }
+        }
+      }
+      for (int page : {0, 1}) {
+        smart.sheets[page].reflow = true;
+        reflowSheet(smart, page);
+      }
+      auto &sp = smart.sheets[1];
+      sp.frames[0].caption = "First";
+      sp.frames[0].zoom = 1.5;
+      sp.frames[0].pinned = true;
+      bool blocked = false;
+      try {
+        suggestions(smart, 1);
+      } catch (...) {
+        blocked = true;
+      }
+      require(blocked, "Pin protection");
+      sp.frames[0].pinned = false;
+      sp.frames.removeLast();
+      sp.priority = LayoutPriority::LeastCrop;
+      reflowSheet(smart, 1);
+      auto added = suggestions(smart, 1, {wide});
+      require(added[0].sheet.frames.size() == 24 &&
+                  smart.sheets[1].frames.size() == 23,
+              "Non-destructive proposal");
+      smart.save("flow.ophoto");
+      auto loaded = Book::open("flow.ophoto");
+      require(loaded.sheets[1].reflow &&
+                  loaded.sheets[1].priority == LayoutPriority::LeastCrop &&
+                  loaded.sheets[1].frames[0].caption == "First" &&
+                  loaded.sheets[1].frames[0].zoom == 1.5,
+              "Reflow round trip");
+    }
     Book layouts;
     layouts.add("wide.png", bytes);
     layouts.add("tall.png", portraitBytes);

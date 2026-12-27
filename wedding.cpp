@@ -136,6 +136,7 @@ void apply(Spread &sheet, const Choice &best, const QList<Frame> &frames,
   sheet.frames.clear();
   sheet.theme = theme;
   sheet.layout = best.layout.name;
+  sheet.reflow = false;
   for (int i = 0; i < best.assignment.size(); i++) {
     Frame f = frames[best.assignment[i]];
     f.mask.clear();

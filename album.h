@@ -76,6 +76,7 @@ struct Frame {
     return t.map(mask);
   }
 };
+enum class LayoutPriority { Balanced, LeastCrop, Favourites };
 struct Spread {
   QString title;
   QList<Frame> frames;
@@ -89,6 +90,8 @@ struct Spread {
   QList<QLineF> lines;
   static constexpr int folderBase = 1000000;
   QMap<int, Layer> folders;
+  bool reflow = false;
+  LayoutPriority priority = LayoutPriority::Balanced;
   // Photos use positive keys, overlays negative keys, the title group zero.
   Layer &layer(int k) {
     if (k >= folderBase)

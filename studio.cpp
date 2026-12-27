@@ -1,8 +1,10 @@
 #include "designer.h"
 #include "flipbook.h"
+#include "layout_panel.h"
 #include "placement.h"
 #include "production.h"
 #include "tools_ui.h"
+#include "workspace_style.h"
 #include <QtWidgets>
 static QIcon commandIcon(const QString &name) {
   QPixmap icon(48, 48);
@@ -119,7 +121,10 @@ class Studio : public QMainWindow, private Document {
     auto pasted = pasteArtwork(clip, sheet(), canvas->paper(), inPlace);
     edit([&] {
       importPhotosFromClip(b, clip);
+      int count = sheet().frames.size();
       sheet() = pasted.sheet;
+      if (count != sheet().frames.size())
+        reflowSheet(b, canvas->sheet);
     });
     canvas->selectIds(pasted.ids);
     canvas->setFocus();
@@ -129,6 +134,25 @@ class Studio : public QMainWindow, private Document {
                              4000);
   }
 
+  LayoutPanel *ideas = new LayoutPanel;
+  QTabWidget *inspector = new QTabWidget;
+  QComboBox *libraryFilter = new QComboBox;
+  QPushButton *flowStatus = new QPushButton;
+  QLabel *sheetName = new QLabel;
+  QPushButton *cropQuick = new QPushButton("Crop");
+  void sheetChanged() {
+    cropQuick->hide();
+    auto &s = sheet();
+    flowStatus->setText(s.reflow ? "Reflow on  ·  Stop" : "Smart layouts");
+    flowStatus->setChecked(s.reflow);
+    sheetName->setText(
+        QString("%1   /   %2 photos")
+            .arg(pages->currentItem()
+                     ? pages->currentItem()->text().section("\n", 0, 0)
+                     : QString())
+            .arg(s.frames.size()));
+    ideas->schedule(true);
+  }
   Canvas *canvas = new Canvas;
   QListWidget *photos = new QListWidget;
   SpreadList *pages = new SpreadList;
@@ -152,6 +176,7 @@ class Studio : public QMainWindow, private Document {
   QListWidget *layers = new QListWidget;
   int rowKey(int n) { return layers->item(n)->data(Qt::UserRole).toInt(); }
   void mirrorSelection(const QList<int> &ids) {
+    cropQuick->setVisible(ids.size() == 1 && canvas->canCrop(ids.first()));
     QSignalBlocker guard(layers);
     bool reveal = false;
     for (int k : ids)
@@ -173,6 +198,7 @@ class Studio : public QMainWindow, private Document {
     auto ids = canvas->many;
     edit([&] {
       auto &s = sheet();
+      int count = s.frames.size();
       for (int k : ids) {
         require(k && k < Spread::folderBase,
                 "Select individual artwork to delete. Ungroup folders first.");
@@ -188,6 +214,8 @@ class Studio : public QMainWindow, private Document {
           s.layout.clear();
         }
       }
+      if (count != s.frames.size())
+        reflowSheet(b, canvas->sheet);
     });
   }
   void focusLayer(int k) {
@@ -423,9 +451,10 @@ class Studio : public QMainWindow, private Document {
         return;
       }
       if (cmd == "Delete") {
-        if (k > 0)
+        if (k > 0) {
           s.frames.removeAt(k - 1);
-        else if (k < 0)
+          reflowSheet(b, canvas->sheet);
+        } else if (k < 0)
           s.elements.removeAt(-k - 1);
         else {
           s.title.clear();
@@ -461,6 +490,8 @@ class Studio : public QMainWindow, private Document {
                                int(stack.size() - 1)));
       for (int j = 0; j < stack.size(); j++)
         s.layer(stack[j]).z = j;
+      if (cmd == "Copy" && k > 0)
+        reflowSheet(b, canvas->sheet);
     });
     if (cmd != "Delete")
       focusLayer(next);
@@ -791,6 +822,7 @@ class Studio : public QMainWindow, private Document {
       pages->item(i)->setIcon(QIcon(thumbnail(b, i, {92, 54})));
     }
     pages->setCurrentRow(canvas->sheet);
+    sheetChanged();
     rebuildLayers();
     auto key = photos->currentItem()
                    ? photos->currentItem()->data(Qt::UserRole).toString()
@@ -801,16 +833,25 @@ class Studio : public QMainWindow, private Document {
       if (a.placeholder())
         continue;
       ++photoCount;
-      if (!a.name.contains(search->text(), Qt::CaseInsensitive))
+      if ((libraryFilter->currentIndex() == 1 && used.contains(id)) ||
+          (libraryFilter->currentIndex() == 2 && !a.favorite) ||
+          (libraryFilter->currentIndex() == 3 && !used.contains(id)))
         continue;
+      if (!a.name.contains(search->text(), Qt::CaseInsensitive) &&
+          !a.event.contains(search->text(), Qt::CaseInsensitive))
+        continue;
+      auto photoImage = QPixmap::fromImage(a.proxy.scaled(
+          112, 80, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+      QIcon icon(photoImage);
+      icon.addPixmap(photoImage, QIcon::Selected);
       auto item = new QListWidgetItem(
-          QIcon(QPixmap::fromImage(a.proxy.scaled(112, 80, Qt::KeepAspectRatio,
-                                                  Qt::SmoothTransformation))),
+          icon,
           (a.favorite ? QString("★ ") : QString()) +
               (used.contains(id) ? "✓ " : "") + a.name +
               (a.event.isEmpty() ? QString() : "\n" + a.event),
           photos);
       item->setData(Qt::UserRole, id);
+      item->setToolTip(a.name + "  " + a.event);
       if (id == key)
         photos->setCurrentItem(item);
     }
@@ -887,6 +928,8 @@ class Studio : public QMainWindow, private Document {
         }
         keys.removeDuplicates();
         placed = placePhotos(b, canvas->sheet, target, point, keys);
+        if (!target)
+          reflowSheet(b, canvas->sheet);
       });
       canvas->selectIds(placed);
       canvas->setFocus();
@@ -1025,6 +1068,11 @@ class Studio : public QMainWindow, private Document {
         for (auto &f : fs)
           require(!sheet().blocked(f.layer) && !f.pinned,
                   "Unpin before reflow");
+        if (sheet().reflow) {
+          fs.append(Frame{key});
+          reflowSheet(b, canvas->sheet);
+          return;
+        }
         if (sheet().theme) {
           fs.append(Frame{key});
           sheet() = b.alternatives(canvas->sheet, WeddingOptions{sheet().theme})
@@ -1504,6 +1552,64 @@ public:
     dirty = false;
     refresh();
     focusLayer(-1);
+    if (QFile::exists("wedding.ophoto")) {
+      auto assets = Book::open("wedding.ophoto");
+      Book demo;
+      demo.assets = assets.assets;
+      demo.order = assets.order;
+      demo.guides = false;
+      load(demo, {}, "Ceremony");
+      for (int i = 0; i < 7; ++i)
+        photos->item(i)->setSelected(true);
+      ideas->reload();
+      auto ranked = ideas->findChild<QListWidget *>("ranked");
+      require(ranked->count() >= 3, "Smart suggestions");
+      QTimer::singleShot(120, [] {
+        if (auto d =
+                qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+          d->grab().save("compare-layouts.png");
+          d->reject();
+        }
+      });
+      for (auto button : ideas->findChildren<QPushButton *>())
+        if (button->text() == "Compare")
+          button->click();
+      ranked->setCurrentRow(1);
+      ideas->findChild<QPushButton *>("primary")->click();
+      require(sheet().reflow && sheet().frames.size() == 7,
+              "Apply smart layout");
+      auto before = sheet().frames[0].rect;
+      photos->setCurrentRow(7, QItemSelectionModel::ClearAndSelect);
+      require(dropPhotos(0, {90000, 90000}, {}) && sheet().frames.size() == 8,
+              "Reflow after drop");
+      auto expected = suggestions(b, canvas->sheet).first().sheet;
+      require(sheet().frames.first().rect == expected.frames.first().rect,
+              "Best fit after drop");
+      focusLayer(8);
+      layerAction("Delete");
+      require(sheet().frames.size() == 7 &&
+                  sheet().frames[0].rect == suggestions(b, canvas->sheet)
+                                                .first()
+                                                .sheet.frames.first()
+                                                .rect,
+              "Delete and reflow");
+      historyStep(false);
+      require(sheet().frames.size() == 8, "Undo delete with reflow");
+      historyStep(false);
+      require(sheet().frames[0].rect == before && sheet().frames.size() == 7,
+              "Undo automatic layout");
+      historyStep(true);
+      flowStatus->click();
+      require(!sheet().reflow, "Disable reflow");
+      historyStep(false);
+      ideas->reload();
+      dirty = false;
+      refresh();
+      if (qEnvironmentVariableIsSet("OMEGA_DARK_TEST")) {
+        canvas->dark = true;
+        setStyleSheet(studioStyle(true));
+      }
+    }
   }
   Studio() {
     auto dir =
@@ -1544,23 +1650,16 @@ public:
         layers->setCurrentRow(-1);
       canvas->update();
     };
-    resize(1440, 900);
-    setStyleSheet(
-        "QMenuBar{padding:4px;color:#234a41;background:#f6f7f4} "
-        "QMenuBar::item:selected{background:#deebe5} "
-        "QMainWindow,QListWidget,QLineEdit{background:#f6f7f4;color:#203b36} "
-        "QToolBar{background:#193e38;spacing:3px;padding:5px} "
-        "QToolBar#tools{background:#295c51} "
-        "QToolButton{color:white;padding:7px;border-radius:4px} "
-        "QPushButton:pressed{background:#9cc8b4} "
-        "QToolButton:hover{background:#35665b} "
-        "QListWidget{border:0;padding:6px} "
-        "QListWidget::item{padding:8px;border-radius:5px} "
-        "QListWidget::item:selected{background:#c9e2d9;color:#153c34} "
-        "QLabel{padding:6px;color:#29574d} QLineEdit{padding:6px;border:1px "
-        "solid #b7c6c1;border-radius:4px} "
-        "QPushButton{padding:7px;background:#e1ebe5;color:#143e36;border-"
-        "radius:4px} QPushButton:hover{background:#cedfd5}");
+    resize(QSize(1440, 900).boundedTo(screen()->availableGeometry().size()));
+    if (QCoreApplication::arguments().contains("--smoke"))
+      resize(1440, 900);
+    auto appearance = [this](bool dark) {
+      canvas->dark = dark;
+      setStyleSheet(studioStyle(dark));
+      canvas->update();
+    };
+    appearance(
+        QSettings("Omega", "Photobook Studio").value("dark", false).toBool());
     auto split = new QSplitter;
     auto center = new QWidget;
     setCentralWidget(center);
@@ -1568,13 +1667,7 @@ public:
     stack->setContentsMargins(0, 0, 0, 0);
     stack->setSpacing(0);
     auto strip = new QWidget;
-    strip->setStyleSheet(
-        "QWidget{background:#e0ebe6;} QTabBar::tab{padding:8px "
-        "14px;color:#31594f;border-right:1px solid #c7d8d1;} "
-        "QTabBar::tab:hover{background:#eff5f2;} "
-        "QTabBar::tab:selected{background:white;color:#123d33;border-bottom:"
-        "3px solid #23856c;} QPushButton{font-weight:bold;color:#184f42;} "
-        "QPushButton:hover{background:white;}");
+    strip->setObjectName("strip");
     auto row = new QHBoxLayout(strip);
     row->setContentsMargins(4, 0, 6, 0);
     tabs->setTabsClosable(true);
@@ -1588,16 +1681,11 @@ public:
     row->addStretch();
     auto gallery = new QPushButton("▦  Template manager");
     row->addWidget(gallery);
-    auto saveDesign = new QPushButton("Save as template…");
-    row->addWidget(saveDesign);
     auto previewButton = new QPushButton("▶  Preview   F11");
     previewButton->setStyleSheet(
         "QPushButton{background:#1b5347;color:white;border-radius:5px;padding:"
         "7px 12px} QPushButton:hover{background:#337867}");
     row->addWidget(previewButton);
-    auto slideshow = new QPushButton("Slideshow   F5");
-    slideshow->setToolTip("Play from the front cover");
-    row->addWidget(slideshow);
     stack->addWidget(strip);
     auto noticeLayout = new QHBoxLayout(swapNotice);
     noticeLayout->setContentsMargins(12, 4, 12, 4);
@@ -1620,9 +1708,13 @@ public:
     connect(tabs, &QTabBar::tabCloseRequested, this,
             [this](int i) { run([&] { closeTab(i); }); });
     auto left = new QWidget;
+    left->setObjectName("library");
     auto panel = new QVBoxLayout(left);
-    search->setPlaceholderText("Find a photograph");
-    panel->addWidget(new QLabel("<b>PHOTO LIBRARY</b>"));
+    panel->setContentsMargins(12, 10, 12, 10);
+    search->setPlaceholderText("Search photos or events");
+    auto heading = new QLabel("Photo library");
+    heading->setObjectName("section");
+    panel->addWidget(heading);
     auto importButton = new QPushButton("＋   Import photos");
     importButton->setStyleSheet(
         "QPushButton "
@@ -1641,12 +1733,25 @@ public:
         "Drag photos onto a frame to replace or onto blank space to add.");
     search->setClearButtonEnabled(true);
     panel->addWidget(search);
-    panel->addWidget(photos);
+    libraryFilter->addItems({"All photos", "Unused", "Favourites", "Placed"});
+    panel->addWidget(libraryFilter);
+    connect(libraryFilter, &QComboBox::currentIndexChanged, this,
+            [this] { refresh(); });
+    photos->setViewMode(QListView::IconMode);
+    photos->setResizeMode(QListView::Adjust);
+    photos->setGridSize({111, 125});
+    photos->setMovement(QListView::Static);
+    photos->setWordWrap(false);
+    photos->setTextElideMode(Qt::ElideMiddle);
+    panel->addWidget(photos, 1);
     panel->addWidget(info);
     auto favorite = new QPushButton("★   Toggle favorite");
     auto event = new QPushButton("Assign event…");
-    panel->addWidget(favorite);
-    panel->addWidget(event);
+    favorite->setText("★ Favourite");
+    auto tags = new QHBoxLayout;
+    tags->addWidget(favorite);
+    tags->addWidget(event);
+    panel->addLayout(tags);
     photos->setSelectionMode(QAbstractItemView::ExtendedSelection);
     for (auto button : {favorite, event})
       connect(button, &QPushButton::clicked, this, [this, button, favorite] {
@@ -1685,20 +1790,35 @@ public:
     auto stage = new QVBoxLayout(viewport);
     stage->setContentsMargins(0, 0, 0, 0);
     stage->setSpacing(0);
+    auto context = new QWidget;
+    context->setObjectName("context");
+    auto quick = new QHBoxLayout(context);
+    quick->setContentsMargins(10, 5, 10, 5);
+    sheetName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    quick->addWidget(sheetName, 1);
+    flowStatus->setCheckable(true);
+    flowStatus->setToolTip(
+        "Open ranked suggestions or stop automatic reflow for this sheet.");
+    quick->addWidget(flowStatus);
+    quick->addWidget(cropQuick);
+    cropQuick->setToolTip("Edit crop and zoom on the canvas (Ctrl+Shift+R)");
+    stage->addWidget(context);
     stage->addWidget(canvas, 1);
     auto navigation = new QWidget;
+    navigation->setObjectName("navigation");
     auto nav = new QHBoxLayout(navigation);
     nav->setSpacing(5);
     nav->setContentsMargins(10, 4, 10, 4);
     stage->addWidget(navigation);
     auto help =
         new QLabel("Shift-click to add   •   Drag empty space to select");
-    help->setStyleSheet("color:#47665e");
+
     help->setMinimumWidth(0);
     help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     nav->addWidget(help, 1);
     connect(layers, &QListWidget::currentRowChanged, this, [this, help](int n) {
       int k = n < 0 ? 0 : rowKey(n);
+      cropQuick->setVisible(canvas->canCrop(k));
       help->setText(
           k >= Spread::folderBase
               ? "Edges stretch   •   Shift frees corners   •   "
@@ -1814,8 +1934,19 @@ public:
       });
     }
     split->addWidget(viewport);
-    auto right = new QWidget;
-    auto filmstrip = new QVBoxLayout(right);
+    auto right = inspector;
+    right->setObjectName("inspector");
+    right->setMinimumWidth(272);
+    auto papers = new QWidget;
+    papers->setObjectName("papers");
+    auto layerPage = new QWidget;
+    layerPage->setObjectName("layersPage");
+    ideas->setObjectName("ideas");
+    right->addTab(ideas, "Layouts");
+    right->addTab(papers, "Pages");
+    right->addTab(layerPage, "Layers");
+    right->tabBar()->setExpanding(true);
+    auto filmstrip = new QVBoxLayout(papers);
     filmstrip->addWidget(new QLabel("<b>ALBUM PAGES</b>　 Drag to reorder"));
     pages->movable = [this](int a, int bIndex) {
       return canMoveSpread(b, a, bIndex);
@@ -1824,16 +1955,43 @@ public:
       run([&] { reorderSpread(a, to); });
     };
     filmstrip->addWidget(pages, 2);
-    addLayers(filmstrip);
+    addLayers(new QVBoxLayout(layerPage));
+    ideas->reload = [this] {
+      if (current >= 0 && inspector->currentWidget() == ideas)
+        ideas->updateIdeas(b, canvas->sheet, chosenPhotos());
+    };
+    ideas->commit = [this](Spread next) {
+      run([&] {
+        require(next.id == sheet().id, "Select this layout again.");
+        edit([&] { sheet() = next; });
+      });
+    };
+    connect(right, &QTabWidget::currentChanged, this,
+            [this] { ideas->schedule(true); });
+    connect(photos, &QListWidget::itemSelectionChanged, this,
+            [this] { ideas->schedule(false); });
+    auto openIdeas = [this] {
+      inspector->show();
+      inspector->setCurrentWidget(ideas);
+      ideas->reload();
+    };
+    connect(flowStatus, &QPushButton::clicked, this, [this, openIdeas] {
+      flowStatus->setChecked(sheet().reflow);
+      if (sheet().reflow)
+        run([&] { edit([&] { sheet().reflow = false; }); });
+      else
+        openIdeas();
+    });
     split->addWidget(right);
     pages->setWordWrap(true);
     pages->setSpacing(2);
     pages->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    split->setSizes({250, 850, 285});
+    split->setSizes({274, 856, 310});
     split->setStretchFactor(1, 1);
     connect(pages, &QListWidget::currentRowChanged, this, [&](int i) {
       if (i >= 0) {
         canvas->sheet = i;
+        sheetChanged();
         canvas->fit();
         canvas->cancel();
         rebuildLayers();
@@ -1851,6 +2009,10 @@ public:
             [&] { run([&] { place(); }); });
     auto bar = addToolBar("Album");
     bar->setMovable(false);
+    auto brand = new QLabel("Ω  STUDIO");
+    brand->setObjectName("brand");
+    bar->addWidget(brand);
+    bar->addSeparator();
     bar->setIconSize({18, 18});
     bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     auto action = [&](QMenu *m, QString text, std::function<void()> fn,
@@ -1912,8 +2074,6 @@ public:
     connect(gallery, &QPushButton::clicked, fileMenu->actions().last(),
             &QAction::trigger);
     action(fileMenu, "Save album as template…", [&] { saveTemplate(); });
-    connect(saveDesign, &QPushButton::clicked, fileMenu->actions().last(),
-            &QAction::trigger);
     fileMenu->addSeparator();
     action(fileMenu, "Import photos", [&] { importPhotos(); }, "Ctrl+I", true);
     action(editMenu, "Undo", [this] { historyStep(false); }, "Ctrl+Z", true);
@@ -2005,8 +2165,6 @@ public:
         },
         "", true);
     action(album, "Play slideshow", [this] { showPreview(true); }, "F5");
-    connect(slideshow, &QPushButton::clicked, album->actions().last(),
-            &QAction::trigger);
     action(album, "Full-screen preview", [this] { showPreview(); }, "F11");
     connect(previewButton, &QPushButton::clicked, album->actions().last(),
             &QAction::trigger);
@@ -2023,6 +2181,8 @@ public:
           canvas->beginCrop(canvas->key());
         },
         "Ctrl+Shift+R");
+    connect(cropQuick, &QPushButton::clicked, editMenu->actions().last(),
+            &QAction::trigger);
     action(editMenu, "Crop / caption", [&] { crop(); }, "", true);
     action(output, "Binding & CMYK production…", [&] { pressDialog(this, b); });
     for (bool all : {false, true})
@@ -2158,6 +2318,7 @@ public:
                     "Unpin first");
             sheet().frames.removeAt(canvas->selected);
             sheet().layout.clear();
+            reflowSheet(b, canvas->sheet);
           });
         },
         "Del");
@@ -2204,12 +2365,52 @@ public:
         b.lab(dir + "/lab-spreads", 300);
     });
     auto design = menuBar()->addMenu("&Design");
-    addToolBarBreak();
+    auto workspace = menuBar()->addMenu("&Workspace");
+    action(workspace, "Smart layouts", openIdeas, "Ctrl+R");
+    auto commands = new QPushButton("Find command    Ctrl+K");
+    row->insertWidget(3, commands);
+    action(workspace, "Find command", [this] { findCommand(this); }, "Ctrl+K");
+    connect(commands, &QPushButton::clicked, workspace->actions().last(),
+            &QAction::trigger);
+    action(
+        workspace, "Focus mode",
+        [left, right] {
+          bool show = left->isHidden() || right->isHidden();
+          left->setVisible(show);
+          right->setVisible(show);
+        },
+        "F8");
+    action(
+        workspace, "Toggle library",
+        [left] { left->setVisible(left->isHidden()); }, "F6");
+    action(
+        workspace, "Toggle inspector",
+        [right] { right->setVisible(right->isHidden()); }, "F7");
+    action(
+        workspace, "Switch light / dark",
+        [this, appearance] {
+          bool dark = !canvas->dark;
+          appearance(dark);
+          QSettings("Omega", "Photobook Studio").setValue("dark", dark);
+        },
+        "F9");
+    auto themeButton = new QPushButton("◐  Theme");
+    row->addWidget(themeButton);
+    connect(themeButton, &QPushButton::clicked, workspace->actions().last(),
+            &QAction::trigger);
+    for (auto a : bar->actions()) {
+      if (a->text() == "Title" || a->text() == "Crop / caption" ||
+          a->text() == "Import photos")
+        bar->removeAction(a);
+      if (a->text() == "Auto design" || a->text() == "Preflight")
+        bar->insertSeparator(a);
+    }
+    bar->addSeparator();
     auto tools = addToolBar("Design");
     tools->setObjectName("tools");
     tools->setMovable(false);
     tools->setIconSize({18, 18});
-    tools->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    tools->setToolButtonStyle(Qt::ToolButtonIconOnly);
     auto tool = [&](QString name, QString glyph, std::function<void()> fn,
                     QString key = "") {
       action(design, name, fn, key);
@@ -2418,9 +2619,10 @@ public:
                   "Select an unlocked, visible text box first.");
         },
         "F2");
-    canvas->textMode = [this, left, right, bar, tools, help, strip,
+    canvas->textMode = [this, left, right, bar, tools, help, strip, context,
                         swapButton](bool active) {
       swapButton->setEnabled(!active);
+      context->setEnabled(!active);
       strip->setEnabled(!active);
       left->setEnabled(!active);
       right->setEnabled(!active);
@@ -2621,6 +2823,19 @@ public:
     action(
         design, "Lock / unlock layer", [this] { layerAction("Lock"); },
         "Ctrl+Shift+L");
+    for (auto a : tools->actions()) {
+      if (a->text() == "Page layouts" || a->text() == "Properties / opacity" ||
+          a->text() == "Align") {
+        auto btn =
+            new QPushButton(a->text() == "Properties / opacity" ? "Properties"
+                            : a->text() == "Page layouts"       ? "Grids"
+                                                                : a->text());
+        btn->setToolTip(a->text() + "   " + a->shortcut().toString());
+        quick->addWidget(btn);
+        connect(btn, &QPushButton::clicked, a, &QAction::trigger);
+        tools->removeAction(a);
+      }
+    }
     auto timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, [&] {
       for (int i = 0; i < docs.size(); ++i) {
