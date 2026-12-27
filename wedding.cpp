@@ -139,6 +139,7 @@ void apply(Spread &sheet, const Choice &best, const QList<Frame> &frames,
   for (int i = 0; i < best.assignment.size(); i++) {
     Frame f = frames[best.assignment[i]];
     f.mask.clear();
+    f.cell.reset();
     f.rect = best.layout.boxes[i];
     sheet.frames << f;
   }

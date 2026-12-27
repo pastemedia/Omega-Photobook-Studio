@@ -905,7 +905,7 @@ int main(int argc, char **argv) {
     layouts.save("masonry.ophoto");
     require(Book::open("masonry.ophoto").sheets[1].frames.size() == 9,
             "Masonry round trip");
-    for (int style = 1; style <= 5; ++style)
+    for (int style = 1; style < gridNames.size(); ++style)
       for (int n = 1; n <= 12; ++n)
         for (int variant = 0; variant < 4; ++variant)
           for (QRect area :
@@ -977,6 +977,70 @@ int main(int argc, char **argv) {
                 .frames.first()
                 .mask.isEmpty(),
             "Reset mask on full spread");
+    Book customBook = geo;
+    auto chooseCustom = [](bool edit) {
+      QTimer::singleShot(120, [edit] {
+        auto dialog =
+            qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+          return;
+        for (auto button : dialog->findChildren<QToolButton *>())
+          if (button->text() == "Custom")
+            button->click();
+        auto label = dialog->findChild<QLabel *>("gridPreview");
+        if (!label) {
+          dialog->reject();
+          return;
+        }
+        if (edit) {
+          auto moveHandle = [&](double u, double v, QPointF delta) {
+            auto size = label->pixmap().deviceIndependentSize();
+            QPointF a(label->width() * .5 + (u - .5) * size.width(),
+                      label->height() * .5 + (v - .5) * size.height()),
+                b = a + delta;
+            QMouseEvent down(QEvent::MouseButtonPress, a, a, Qt::LeftButton,
+                             Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent move(QEvent::MouseMove, b, b, Qt::NoButton,
+                             Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent up(QEvent::MouseButtonRelease, b, b, Qt::LeftButton,
+                           Qt::NoButton, Qt::NoModifier);
+            for (auto event : {&down, &move, &up})
+              QApplication::sendEvent(label, event);
+          };
+          moveHandle(.25, .27, {26, 0});
+          for (auto button : dialog->findChildren<QPushButton *>())
+            if (button->text() == "Undo")
+              button->click();
+          moveHandle(.25, .27, {16, 0});
+          moveHandle(.75, .5, {-33, 22});
+          for (auto name : {"Reset", "Undo"})
+            for (auto button : dialog->findChildren<QPushButton *>())
+              if (button->text() == name)
+                button->click();
+          dialog->grab().save("custom-grid.png");
+        }
+        auto apply = dialog->findChild<QDialogButtonBox *>()->button(
+            QDialogButtonBox::Ok);
+        if (apply->isEnabled())
+          apply->click();
+        else
+          dialog->reject();
+      });
+    };
+    chooseCustom(true);
+    require(layoutPicker(nullptr, customBook, 1, {}, 3), "Custom grid dialog");
+    auto edited = customBook.sheets[1].frames;
+    require(edited[0].cell && edited[0].cell->corners[1].x() > .52 &&
+                edited[0].cell->corners[1].x() < .57 &&
+                edited[0].cell->corners[1] == edited[1].cell->corners[0] &&
+                edited[4].cell->corners[2].y() > .53,
+            "Divider, undo and shared corner");
+    makeTemplate(customBook).save("grid17.otemplate");
+    auto loadedGrid = Book::open("grid17.otemplate");
+    chooseCustom(false);
+    require(layoutPicker(nullptr, loadedGrid, 1, {}, 3) &&
+                loadedGrid.sheets[1].frames[4].outline() == edited[4].outline(),
+            "Reopen custom template");
     Book leftBook, rightBook;
     leftBook.add("wide.png", bytes);
     rightBook.add("tall.png", portraitBytes);

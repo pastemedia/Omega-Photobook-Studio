@@ -50,6 +50,11 @@ struct Element {
   QList<QTextLayout::FormatRange> runs;
 };
 QList<QRect> pageGrid(int width, int height, int count, int style);
+struct GridCell {
+  QPolygonF corners; // Before gutters, normalized to the chosen layout area.
+  int margin = 0, gap = 0, variant = 0;
+  bool across = false;
+};
 struct Frame {
   QString asset;
   QRect rect; // integer micrometres
@@ -61,6 +66,7 @@ struct Frame {
   Layer layer;
   // Normalized frame-local coordinates travel with the frame, not the asset.
   QPolygonF mask;
+  std::optional<GridCell> cell;
   QPolygonF outline() const {
     if (mask.isEmpty())
       return QPolygonF(QRectF(rect));

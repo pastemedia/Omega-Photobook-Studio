@@ -1,12 +1,22 @@
-# Omega Photobook Studio · 0.16 creative grids
+# Omega Photobook Studio · 0.17 editable grids
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.16.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.17.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.16 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.17 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+
+## Editable grids
+
+Open **Design → Creative grids** (Ctrl+Shift+J) and choose a page and photo source. Use **Both pages** for a separate grid on each side or **Across the fold** for a single composition.
+
+- **Honeycomb** packs regular hexagons into staggered rows. **Diamonds** uses interlocking tilted squares. Try each variation to change the direction of the pattern.
+- **Hearts** creates one heart-shaped collage per area in variations 1 and 2. Variations 3 and 4 give every photo its own heart.
+- **Custom** starts with a grid of four-sided frames. Choose the count and variation first. Drag orange dividers to resize adjacent frames and green corners to change their angles. Shared corners move together. A corner that meets the middle of another edge slides along it. Use the orange handle to move the row. Invalid drags keep the last valid shape.
+- Adjust **Gap** or **Margin** without losing corner edits. **Undo** reverses a drag or reset. **Reset** restores the starting pattern. Changing the source, side, count or variation starts a new grid. Choose **Apply layout** to commit or **Cancel** to leave the album untouched.
+- To continue editing, select **Rearrange placed photos** and the same page area, then **Custom**. The album or template stores the grid positions along with the photo masks. If you moved or rotated frames separately on the canvas, reapplying the saved grid returns them to its positions.
 
 ## Creative grids
 

@@ -1,4 +1,5 @@
 #include "tools_ui.h"
+#include "grid_preview.h"
 #include "masonry.h"
 #include <QtWidgets>
 namespace {
@@ -173,7 +174,7 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   list.setMinimumSize(730, 445);
   box.addWidget(&list);
   auto palette = new QWidget;
-  auto styles = new QHBoxLayout(palette);
+  auto styles = new QGridLayout(palette);
   styles->setContentsMargins(0, 0, 0, 0);
   QButtonGroup choices;
   palette->setStyleSheet(
@@ -185,9 +186,9 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
     auto button = new QToolButton;
     button->setText(gridNames[k]);
     button->setCheckable(true);
-    button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    button->setIconSize({52, 42});
+    button->setIconSize({36, 30});
     QPixmap icon(104, 84);
     icon.fill(Qt::transparent);
     QPainter p(&icon);
@@ -206,9 +207,29 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
     p.end();
     button->setIcon(QIcon(icon));
     choices.addButton(button, k);
-    styles->addWidget(button);
+    styles->addWidget(button, (k - 1) / 5, (k - 1) % 5);
+    if (k == int(GridStyle::Hearts))
+      button->setToolTip(
+          "Variations 1–2 form one heart. 3–4 use individual hearts.");
+    if (k == int(GridStyle::Custom))
+      button->setToolTip("Drag corners and dividers in the preview.");
+    if (k == int(GridStyle::Diagonal))
+      button->setText("Diagonal");
   }
   choices.button(1)->setChecked(true);
+  auto editTools = new QWidget;
+  auto editRow = new QHBoxLayout(editTools);
+  editRow->setContentsMargins(0, 0, 0, 0);
+  auto undo = new QPushButton("Undo");
+  auto reset = new QPushButton("Reset");
+  for (auto button : {undo, reset}) {
+    button->setAutoDefault(false);
+    button->setStyleSheet("QPushButton{padding:6px;background:#e5efe9;color:#"
+                          "145343} QPushButton:disabled{color:#8a9c93}");
+    editRow->addWidget(button);
+  }
+  undo->setShortcut(QKeySequence::Undo);
+  styles->addWidget(editTools, 1, 4);
   box.addWidget(palette);
   auto options = new QWidget;
   auto controls = new QHBoxLayout(options);
@@ -240,12 +261,18 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   hero->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   hero->setAccessibleName("Full spread photograph");
   row.addWidget(hero);
-  auto preview = new QLabel;
-  preview->setMinimumSize(704, 360);
+  auto preview = new GridPreview;
+  preview->setMinimumSize(704, 332);
   preview->setAlignment(Qt::AlignCenter);
   preview->setStyleSheet("background:#e2ebe6;border-radius:8px;color:#365c54");
   box.addWidget(preview, 1);
   QList<Frame> available;
+  auto custom = [&] {
+    return mode.currentIndex() == 3 &&
+           choices.checkedId() == int(GridStyle::Custom);
+  };
+  preview->sheet = {b.span(i), b.height};
+  QString meshKey;
   auto sync = [&] {
     bool full = mode.currentIndex() == 1, masonry = mode.currentIndex() == 2;
     bool creative = mode.currentIndex() == 3;
@@ -328,13 +355,49 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
                 "library.");
       auto input = full ? QList<Frame>{available.at(hero->currentIndex())}
                         : available.mid(0, total->value());
+      int inset = qRound(margin->value() * factor(b.unit));
+      if (custom()) {
+        int pages = pair && side.currentIndex() == 0 ? 2 : 1;
+        int width = side.currentIndex() == 3 ? b.span(i) : b.width;
+        int start = side.currentIndex() == 2 ? b.width : 0;
+        preview->split = (int(input.size()) + pages - 1) / pages;
+        preview->areas.clear();
+        for (int page = 0; page < pages; ++page)
+          preview->areas << QRect(start + page * width, 0, width, b.height)
+                                .adjusted(inset, inset, -inset, -inset);
+        QString key = QString("%1/%2/%3/%4")
+                          .arg(side.currentIndex())
+                          .arg(source.currentIndex())
+                          .arg(input.size())
+                          .arg(variation->value());
+        if (key != meshKey) {
+          Mesh fresh;
+          for (int page = 0; page < pages; ++page) {
+            int count =
+                page ? int(input.size()) - preview->split : preview->split;
+            fresh.append(
+                gridMesh({width, b.height}, count, variation->value() - 1));
+          }
+          preview->mesh = fresh;
+          preview->history.clear();
+          if (meshKey.isEmpty() && !source.currentIndex() &&
+              std::all_of(input.cbegin(), input.cend(), [&](const Frame &f) {
+                return f.cell && f.cell->across == (side.currentIndex() == 3) &&
+                       f.cell->variant == variation->value() - 1;
+              })) {
+            for (int j = 0; j < input.size(); ++j)
+              preview->mesh[j] = input[j].cell->corners;
+          }
+          meshKey = key;
+        }
+      }
       return photoLayout(
           b, i, side.currentIndex(), input, full, columns->value(),
           qRound(margin->value() * factor(b.unit)),
           qRound(gap->value() * factor(b.unit)),
           mode.currentIndex() == 3 ? GridStyle(choices.checkedId())
                                    : GridStyle::Masonry,
-          variation->value() - 1);
+          variation->value() - 1, custom() ? preview->mesh : Mesh{});
     }
     Spread result = s;
     result.frames.clear();
@@ -371,6 +434,7 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
       for (auto r : boxes) {
         auto f = input.takeFirst();
         f.mask.clear();
+        f.cell.reset();
         f.rect = r.translated(start + page * b.width, 0);
         result.frames << f;
       }
@@ -378,12 +442,19 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
     return result;
   };
   auto validate = [&] {
+    preview->enabled = custom();
+    editTools->setVisible(custom());
+    preview->setToolTip(custom() ? "Drag green corners or orange dividers. "
+                                   "Undo reverses the most recent drag."
+                                 : "");
     try {
       auto result = proposal();
       if (mode.currentIndex()) {
         Book sample = b;
         sample.sheets[i] = result;
-        auto image = thumbnail(sample, i, {700, 350});
+        auto image = thumbnail(sample, i,
+                               {qMax(690, preview->width() - 24),
+                                qMax(306, preview->height() - 24)});
         if (pair) {
           QPainter p(&image);
           auto area = image.deviceIndependentSize();
@@ -412,6 +483,14 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
                      "guide."
                    : "Double-click a photo on the canvas to adjust its crop."));
         }
+        if (custom()) {
+          status.setText("Drag green corners or orange dividers. Change "
+                         "Variation for a new starting grid.");
+          undo->setEnabled(!preview->history.empty());
+        } else if (mode.currentIndex() == 3 &&
+                   choices.checkedId() == int(GridStyle::Hearts))
+          status.setText("Hearts   •   1–2   Single heart collage     /     "
+                         "3–4   Individual heart frames");
         ok->setEnabled(true);
         return;
       }
@@ -430,8 +509,30 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
       ok->setEnabled(false);
     }
   };
+  preview->redraw = [&] {
+    validate();
+    return ok->isEnabled();
+  };
+  QObject::connect(undo, &QPushButton::clicked, &d, [&] {
+    if (!preview->history.empty())
+      preview->mesh = preview->history.takeLast();
+    validate();
+  });
+  QObject::connect(reset, &QPushButton::clicked, &d, [&] {
+    auto previous = preview->mesh;
+    auto history = preview->history;
+    meshKey = "reset";
+    validate();
+    if (previous != preview->mesh && previous.size() == preview->mesh.size()) {
+      preview->history = history;
+      preview->history << previous;
+      undo->setEnabled(true);
+    }
+  });
   auto suggest = [&] {
     sync();
+    if (custom())
+      meshKey.clear();
     int amount = source.currentIndex() == 2 ? qMin(6, int(unused.size()))
                  : source.currentIndex()    ? keys.size()
                                             : s.frames.size();
@@ -468,7 +569,30 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
     suggest();
   });
   QObject::connect(hero, &QComboBox::currentIndexChanged, &d, validate);
-  QObject::connect(&choices, &QButtonGroup::idClicked, &d, validate);
+  QObject::connect(&choices, &QButtonGroup::idClicked, &d, [&] {
+    if (custom() && meshKey.isEmpty() && !source.currentIndex() &&
+        !available.empty() && available.first().cell) {
+      auto cell = *available.first().cell;
+      QSignalBlocker block1(margin), block2(gap), block3(variation);
+      margin->setValue(cell.margin / factor(b.unit));
+      gap->setValue(cell.gap / factor(b.unit));
+      variation->setValue(cell.variant + 1);
+      if (pair && (side.currentIndex() == 0 || side.currentIndex() == 3)) {
+        int target = cell.across ? 3 : 0;
+        if (!cell.across) {
+          bool left = false, right = false;
+          for (const auto &f : std::as_const(available)) {
+            left |= f.rect.left() < b.width;
+            right |= f.rect.right() >= b.width;
+          }
+          if (!left || !right)
+            target = left ? 1 : 2;
+        }
+        side.setCurrentIndex(target);
+      }
+    }
+    validate();
+  });
   for (auto spin : {columns, total, variation})
     QObject::connect(spin, &QSpinBox::valueChanged, &d, validate);
   for (auto spin : {gap, margin})

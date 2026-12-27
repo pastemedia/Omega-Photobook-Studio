@@ -68,7 +68,7 @@ QList<QRect> masonryGrid(QRect page, const QList<QSize> &photos, int columns,
 
 Spread photoLayout(const Book &book, int sheet, int side, QList<Frame> input,
                    bool full, int columns, int margin, int gap, GridStyle style,
-                   int variant) {
+                   int variant, const Mesh &mesh) {
   const auto &old = book.sheets.at(sheet);
   require(!old.locked, "Unlock this sheet first.");
   bool pair = book.span(sheet) > book.width;
@@ -104,6 +104,13 @@ Spread photoLayout(const Book &book, int sheet, int side, QList<Frame> input,
     for (int p = 0; p < pages; ++p) {
       int count = (input.size() + pages - 1 - p) / pages;
       QRect area(start + p * width, 0, width, book.height);
+      if (style == GridStyle::Custom && !mesh.empty()) {
+        require(mesh.size() == input.size(),
+                "Reset grid to match the photo count.");
+        tiles.append(customTiles(area, mesh.mid(tiles.size(), count), margin,
+                                 gap, variant));
+        continue;
+      }
       if (style != GridStyle::Masonry) {
         tiles.append(creativeGrid(area, count, style, margin, gap, variant));
         continue;
@@ -124,6 +131,9 @@ Spread photoLayout(const Book &book, int sheet, int side, QList<Frame> input,
             "Show the chosen photo first.");
     f.rect = tiles.at(i).rect;
     f.mask = tiles.at(i).mask;
+    f.cell = tiles.at(i).cell;
+    if (f.cell)
+      f.cell->across = side == 3;
     f.layer.angle = f.layer.shear = 0;
     result.frames << f;
   }

@@ -178,6 +178,16 @@ void Book::save(QString path) const {
         for (auto pt : f.mask)
           polygon.append(QJsonArray{pt.x(), pt.y()});
         frame.insert("mask", polygon);
+        if (f.cell) {
+          QJsonArray corners;
+          for (auto pt : f.cell->corners)
+            corners.append(QJsonArray{pt.x(), pt.y()});
+          frame.insert("gridCell", QJsonObject{{"corners", corners},
+                                               {"gap", f.cell->gap},
+                                               {"margin", f.cell->margin},
+                                               {"variant", f.cell->variant},
+                                               {"across", f.cell->across}});
+        }
       }
       frames.append(frame);
     }
@@ -372,6 +382,27 @@ Book Book::open(QString path) {
           s.frames.last().mask.append(QPointF(x, y));
         }
         require(s.frames.last().mask.boundingRect().isValid(), "Empty mask");
+        if (a.contains("gridCell")) {
+          auto data = a["gridCell"].toObject();
+          auto corners = data["corners"].toArray();
+          GridCell c;
+          c.gap = data["gap"].toInt(-1);
+          c.margin = data["margin"].toInt(-1);
+          c.variant = data["variant"].toInt(-1);
+          c.across = data["across"].toBool();
+          require(corners.size() == 4 && c.gap >= 0 && c.gap <= 600000 &&
+                      c.margin >= 0 && c.margin <= 600000 && c.variant >= 0 &&
+                      c.variant < 4,
+                  "Invalid custom grid");
+          for (auto value : corners) {
+            auto v = value.toArray();
+            QPointF p(v.at(0).toDouble(-1), v.at(1).toDouble(-1));
+            require(v.size() == 2 && QRectF(0, 0, 1, 1).contains(p),
+                    "Invalid custom corner");
+            c.corners << p;
+          }
+          s.frames.last().cell = c;
+        }
       }
     }
     if (version >= 4)

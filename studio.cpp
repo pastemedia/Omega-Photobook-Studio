@@ -1035,6 +1035,7 @@ class Studio : public QMainWindow, private Document {
         fs.append(Frame{key});
         for (int i = 0; i < fs.size(); i++) {
           fs[i].mask.clear();
+          fs[i].cell.reset();
           fs[i].rect = boxes[i];
         }
       }
