@@ -1,5 +1,6 @@
 #include "canvas.h"
 #include "flipbook.h"
+#include "masonry.h"
 #include "placement.h"
 #include "spread_list.h"
 #include "tools_ui.h"
@@ -833,6 +834,77 @@ int main(int argc, char **argv) {
     photos.save("photo-edit.ophoto");
     require(Book::open("photo-edit.ophoto").sheets[1].frames[0].zoom == 2,
             "Crop round trip");
+    for (int n = 1; n <= 12; ++n)
+      for (int cols = 0; cols <= 6; ++cols) {
+        QList<QSize> sizes;
+        for (int j = 0; j < n; ++j)
+          sizes << (j % 2 ? QSize(1600, 800) : QSize(600, 900));
+        QRect page(125000, 0, 125000, 180000);
+        auto tiles = masonryGrid(page, sizes, cols, 5000, 1800);
+        require(tiles.size() == n, "Masonry count");
+        for (int j = 0; j < n; ++j) {
+          require(page.adjusted(5000, 5000, -5000, -5000).contains(tiles[j]),
+                  "Masonry bounds");
+          for (int k = 0; k < j; ++k)
+            require(!tiles[j]
+                         .adjusted(-1799, -1799, 1799, 1799)
+                         .intersects(tiles[k]),
+                    "Masonry gap");
+        }
+      }
+    Book layouts;
+    layouts.add("wide.png", bytes);
+    layouts.add("tall.png", portraitBytes);
+    auto acceptLayout = [](QString file) {
+      QTimer::singleShot(150, [file] {
+        auto dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dlg)
+          return;
+        dlg->grab().save(file);
+        auto apply =
+            dlg->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+        if (apply->isEnabled())
+          apply->click();
+        else
+          dlg->reject();
+      });
+    };
+    acceptLayout("wide-layout.png");
+    require(layoutPicker(nullptr, layouts, 1, {wide}, 1) &&
+                layouts.sheets[1].frames.size() == 1 &&
+                layouts.sheets[1].frames.first().rect ==
+                    QRect(0, 0, 420000, 210000),
+            "Edge-to-edge spread");
+    layouts.sheets[1].frames[0].pinned = true;
+    bool prevented = false;
+    try {
+      photoLayout(layouts, 1, 0, {Frame{tall}}, true, 0, 0, 0);
+    } catch (...) {
+      prevented = true;
+    }
+    require(prevented, "Full spread respects pinning");
+    layouts.sheets[1].frames[0].pinned = false;
+    acceptLayout("masonry-layout.png");
+    require(layoutPicker(nullptr, layouts, 1,
+                         {wide, tall, wide, tall, wide, tall, wide, tall, wide},
+                         2),
+            "Masonry dialog");
+    const auto &tiles = layouts.sheets.at(1).frames;
+    require(tiles.size() == 9 &&
+                tiles[0].rect.height() != tiles[1].rect.height(),
+            "Mixed masonry");
+    for (int n = 0; n < 9; ++n)
+      require(n < 5 ? tiles[n].rect.right() < layouts.width
+                    : tiles[n].rect.left() >= layouts.width,
+              "Masonry fold safety");
+    auto rightOnly = photoLayout(layouts, 1, 2, {Frame{wide}, Frame{tall}},
+                                 false, 2, 3000, 1500);
+    require(rightOnly.frames.size() == 7 &&
+                rightOnly.frames[0].id == tiles[0].id,
+            "Keep opposite page");
+    layouts.save("masonry.ophoto");
+    require(Book::open("masonry.ophoto").sheets[1].frames.size() == 9,
+            "Masonry round trip");
     Book leftBook, rightBook;
     leftBook.add("wide.png", bytes);
     rightBook.add("tall.png", portraitBytes);

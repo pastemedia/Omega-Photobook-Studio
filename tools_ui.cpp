@@ -1,4 +1,5 @@
 #include "tools_ui.h"
+#include "masonry.h"
 #include <QtWidgets>
 namespace {
 void finish(QDialog &d, QLayout &l) {
@@ -110,7 +111,8 @@ QPixmap thumbnail(const Book &b, int i, QSize size) {
   image.setDevicePixelRatio(2);
   return image;
 }
-bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
+bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
+                  int initial, int frame) {
   auto &s = b.sheets[i];
   require(!s.locked, "Unlock this sheet first.");
   bool pair = b.span(i) > b.width;
@@ -118,6 +120,10 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
   d.setWindowTitle("Photo layouts");
   QVBoxLayout box(&d);
   d.setStyleSheet(R"(
+ QTabBar::tab{padding:10px 26px;background:#e6eee9;color:#214e43;border-bottom:3px solid transparent}
+ QTabBar::tab:selected{background:white;color:#164f40;border-bottom:3px solid #197b60;font-weight:bold}
+ QTabBar::tab:disabled{color:#98aaa1}
+ QSpinBox,QDoubleSpinBox{padding:6px;background:white;color:#163e36;border:1px solid #cedbd5;border-radius:4px}
  QDialog{background:#f8f8f5;color:#203931}
  QLabel{color:#244b43;padding:5px;}
  QListWidget{background:#f8f8f5;border:none;padding:2px}
@@ -129,6 +135,14 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
  )");
   box.addWidget(new QLabel("<b>PHOTO LAYOUTS</b> &nbsp; / &nbsp; Choose a "
                            "page, photo source and arrangement"));
+  QTabBar mode;
+  mode.addTab("Page grids");
+  mode.addTab("Full spread");
+  mode.addTab("Masonry grid");
+  mode.setTabEnabled(1, pair);
+  mode.setTabToolTip(1, pair ? "One photo across the fold"
+                             : "Available on interior spreads");
+  box.addWidget(&mode);
   QComboBox side, source, style;
   side.addItems(pair ? QStringList{"Both pages", "Left page", "Right page"}
                      : QStringList{"Cover"});
@@ -138,12 +152,12 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
       used.insert(f.asset);
   QStringList unused;
   for (auto key : b.order)
-    if (!used.contains(key))
+    if (!used.contains(key) && !b.assets.constFind(key)->placeholder())
       unused << key;
   source.addItems({"Rearrange placed photos",
                    QString("Use selected photos (%1)").arg(keys.size()),
                    QString("Fill from unused (%1)").arg(unused.size())});
-  if (s.frames.empty())
+  if (s.frames.empty() || (initial && frame < 0 && !keys.empty()))
     source.setCurrentIndex(keys.empty() ? 2 : 1);
   style.addItems({"Balanced", "Landscape", "Portrait", "Mixed • lead photo"});
   QHBoxLayout row;
@@ -157,6 +171,80 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
   list.setGridSize({172, 136});
   list.setMinimumSize(730, 445);
   box.addWidget(&list);
+  auto options = new QWidget;
+  auto controls = new QHBoxLayout(options);
+  controls->setContentsMargins(0, 0, 0, 0);
+  auto number = [&](QString name, int low, int high, int value) {
+    controls->addWidget(new QLabel(name));
+    auto spin = new QSpinBox;
+    spin->setRange(low, high);
+    spin->setValue(value);
+    controls->addWidget(spin);
+    return spin;
+  };
+  auto total = number("Photos", 1, 24, 6);
+  auto columns = number("Columns / page", 0, 6, 0);
+  columns->setSpecialValueText("Auto");
+  int shortest = qMin(b.width, b.height);
+  auto margin = measure(b.unit, shortest / 25, shortest / 3);
+  auto gap = measure(b.unit, shortest / 50, shortest / 4);
+  controls->addWidget(new QLabel("Margin"));
+  controls->addWidget(margin);
+  controls->addWidget(new QLabel("Gap"));
+  controls->addWidget(gap);
+  box.addWidget(options);
+  auto hero = new QComboBox;
+  hero->setIconSize({60, 36});
+  hero->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  hero->setAccessibleName("Full spread photograph");
+  row.addWidget(hero);
+  auto preview = new QLabel;
+  preview->setMinimumSize(704, 360);
+  preview->setAlignment(Qt::AlignCenter);
+  preview->setStyleSheet("background:#e2ebe6;border-radius:8px;color:#365c54");
+  box.addWidget(preview, 1);
+  QList<Frame> available;
+  auto sync = [&] {
+    bool full = mode.currentIndex() == 1, masonry = mode.currentIndex() == 2;
+    side.setEnabled(!full && pair);
+    style.setVisible(!full && !masonry);
+    hero->setVisible(full);
+    options->setVisible(masonry);
+    list.setVisible(!full && !masonry);
+    preview->setVisible(full || masonry);
+    if (!full && !masonry)
+      return;
+    available.clear();
+    int start = side.currentIndex() == 2 ? b.width : 0;
+    int width = side.currentIndex() == 0 ? b.span(i) : b.width;
+    if (source.currentIndex() == 0) {
+      for (const auto &f : std::as_const(s.frames))
+        if (f.rect.left() < start + width && f.rect.right() >= start)
+          available << f;
+    } else {
+      const auto &ids = source.currentIndex() == 1 ? keys : unused;
+      for (const auto &id : ids)
+        available.append(Frame{id});
+    }
+    QSignalBlocker block(hero), blockTotal(total);
+    hero->clear();
+    if (full) {
+      for (const auto &f : std::as_const(available)) {
+        auto &a = b.assets.constFind(f.asset).value();
+        hero->addItem(
+            QIcon(QPixmap::fromImage(a.proxy.scaled(60, 36, Qt::KeepAspectRatio,
+                                                    Qt::SmoothTransformation))),
+            a.name);
+      }
+      if (!source.currentIndex() && frame >= 0 && frame < available.size())
+        hero->setCurrentIndex(frame);
+    }
+    int limit = width == b.width ? 12 : 24;
+    total->setMaximum(qMax(1, qMin(limit, int(available.size()))));
+    total->setValue(source.currentIndex() == 2 ? qMin(8, int(available.size()))
+                                               : int(available.size()));
+    total->setEnabled(source.currentIndex() != 0);
+  };
   QLabel status;
   status.setWordWrap(true);
   box.addWidget(&status);
@@ -181,6 +269,21 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
     }
   };
   auto proposal = [&] {
+    if (mode.currentIndex()) {
+      bool full = mode.currentIndex() == 1;
+      require(!available.empty(),
+              "Choose a source with photos, or import photographs first.");
+      if (!full && !source.currentIndex())
+        require(available.size() <= total->maximum(),
+                "Too many placed frames. Choose one side or replace from the "
+                "library.");
+      auto input = full ? QList<Frame>{available.at(hero->currentIndex())}
+                        : available.mid(0, total->value());
+      return photoLayout(b, i, side.currentIndex(), input, full,
+                         columns->value(),
+                         qRound(margin->value() * factor(b.unit)),
+                         qRound(gap->value() * factor(b.unit)));
+    }
     Spread result = s;
     result.frames.clear();
     QList<Frame> original;
@@ -223,7 +326,32 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
   };
   auto validate = [&] {
     try {
-      proposal();
+      auto result = proposal();
+      if (mode.currentIndex()) {
+        Book sample = b;
+        sample.sheets[i] = result;
+        auto image = thumbnail(sample, i, {700, 350});
+        if (pair) {
+          QPainter p(&image);
+          auto area = image.deviceIndependentSize();
+          double center = area.width() / 2;
+          p.setPen(QPen(QColor(255, 255, 255, 180), 2));
+          p.drawLine(QPointF(center, 0), QPointF(center, area.height()));
+          p.setPen(QPen(QColor("#156954"), 1, Qt::DashLine));
+          p.drawLine(QPointF(center, 0), QPointF(center, area.height()));
+        }
+        preview->setPixmap(image);
+        status.setText(
+            mode.currentIndex() == 1
+                ? "One photo replaces all photo frames across both pages. "
+                  "The dashed fold guide is preview-only. Other artwork stays "
+                  "in place."
+                : QString("Arrange %1 photos in upright frames. Other photos "
+                          "on the chosen pages return to the library.")
+                      .arg(total->value()));
+        ok->setEnabled(true);
+        return;
+      }
       status.setText(source.currentIndex() == 2
                          ? "Fill chosen pages with the next unused photos in "
                            "import order. This replaces placed photos."
@@ -234,11 +362,13 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
                            "pages will reflow.");
       ok->setEnabled(true);
     } catch (std::exception &e) {
+      preview->setText(QString::fromUtf8(e.what()));
       status.setText(e.what());
       ok->setEnabled(false);
     }
   };
   auto suggest = [&] {
+    sync();
     int amount = source.currentIndex() == 2 ? qMin(6, int(unused.size()))
                  : source.currentIndex()    ? keys.size()
                                             : s.frames.size();
@@ -254,7 +384,22 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
   for (auto cb : {&side, &source})
     QObject::connect(cb, &QComboBox::currentIndexChanged, &d, suggest);
   QObject::connect(&list, &QListWidget::currentRowChanged, &d, validate);
+  QObject::connect(&mode, &QTabBar::currentChanged, &d, [&](int tab) {
+    if (tab == 1) {
+      QSignalBlocker block(side);
+      side.setCurrentIndex(0);
+    }
+    suggest();
+  });
+  QObject::connect(hero, &QComboBox::currentIndexChanged, &d, validate);
+  for (auto spin : {columns, total})
+    QObject::connect(spin, &QSpinBox::valueChanged, &d, validate);
+  for (auto spin : {gap, margin})
+    QObject::connect(spin, &QDoubleSpinBox::valueChanged, &d, validate);
   refresh();
+  if (pair && s.frames.empty() && keys.size() == 1 && initial == 0)
+    initial = 1;
+  mode.setCurrentIndex(initial);
   suggest();
   if (!d.exec())
     return false;

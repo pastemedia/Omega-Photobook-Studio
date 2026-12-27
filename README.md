@@ -1,12 +1,20 @@
-# Omega Photobook Studio · 0.14 album editing and slideshows
+# Omega Photobook Studio · 0.15 full spreads and masonry layouts
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.14.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.15.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.14 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.15 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+
+## Full spreads and masonry
+
+Open **Page layouts** with Ctrl+L. All layout changes can be reversed with Ctrl+Z.
+
+- **Full spread** (Ctrl+Shift+P) fills both interior pages with one continuous photo, edge to edge at trim size. Choose a placed, selected or unused photo and check the live preview before replacing the existing frames. Other artwork remains in place. Double-click to adjust the crop. Keep important faces away from the centre fold.
+- **Masonry grid** (Ctrl+Shift+M) stacks photos in columns with variable heights based on their aspect ratios. Choose automatic or 1–6 columns per page, and set margins and gaps in the album units. Use up to 12 photos on a cover or single page and 2–24 on both pages. The left page gets the extra photo for odd counts. No frame crosses the fold.
+- Both layouts straighten photo frames. Existing captions and crop settings follow reused frames. Unlock and unpin affected photos first.
 
 ## Swap, crop and review
 

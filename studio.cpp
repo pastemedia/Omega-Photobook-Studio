@@ -2224,17 +2224,21 @@ public:
       a->setIconVisibleInMenu(false);
       tools->addAction(a);
     };
-    tool(
-        "Page layouts", "▦",
-        [&] {
-          QStringList keys;
-          for (auto item : photos->selectedItems())
-            keys << item->data(Qt::UserRole).toString();
-          Book next = b;
-          if (layoutPicker(this, next, canvas->sheet, keys))
-            edit([&] { b = next; });
-        },
-        "Ctrl+L");
+    auto chooseLayout = [this](int tab) {
+      require(tab != 1 || b.span(canvas->sheet) > b.width,
+              "Choose an interior spread first.");
+      Book next = b;
+      if (layoutPicker(this, next, canvas->sheet, chosenPhotos(), tab,
+                       canvas->selected))
+        edit([&] { b = next; });
+    };
+    tool("Page layouts", "▦", [chooseLayout] { chooseLayout(0); }, "Ctrl+L");
+    action(
+        design, "One photo across full spread…",
+        [chooseLayout] { chooseLayout(1); }, "Ctrl+Shift+P");
+    action(
+        design, "Masonry grid…", [chooseLayout] { chooseLayout(2); },
+        "Ctrl+Shift+M");
     tool("Align", "⇥", [this] { arrange(); }, "Ctrl+Shift+A");
     editMenu->addSeparator();
     auto clipboardAction = [&](QString label, QString shortcut,
