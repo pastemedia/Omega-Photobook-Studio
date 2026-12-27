@@ -120,6 +120,7 @@ void weddingPaper(QPainter &p, int theme, int w, int h, bool pair,
               QPainterPath loop;
               loop.moveTo(0, -.012);
               loop.quadTo(r, .023, step, -.012);
+              p.fillPath(loop, accent);
               p.drawPath(loop);
               p.setBrush(accent);
               p.drawEllipse(QPointF(r, .009), .004, .004);
@@ -176,10 +177,8 @@ void weddingPlaceholder(QPainter &p, int theme, QRect rect) {
   p.setClipRect(rect, Qt::IntersectClip);
   p.translate(rect.x(), rect.y());
   double w = rect.width(), h = rect.height(), u = qMin(w, h);
-  QLinearGradient sky(0, 0, 0, h);
-  sky.setColorAt(0, blend(paper, accent, .18));
-  sky.setColorAt(1, blend(paper, accent, .47));
-  p.fillRect(QRectF(0, 0, w, h), sky);
+  // Keep proof placeholders independent of PDF shading transforms.
+  p.fillRect(QRectF(0, 0, w, h), blend(paper, accent, .24));
   p.setPen(Qt::NoPen);
   p.setBrush(blend(paper, accent, .82));
   p.drawEllipse(QPointF(w * .61, h * .39), .087 * u, .087 * u);
