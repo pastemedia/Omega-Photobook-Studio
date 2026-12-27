@@ -1,0 +1,10 @@
+#pragma once
+#include "album.h"
+inline const QStringList units = {"mm", "cm", "in"};
+inline double factor(int unit) {
+  return unit == 2 ? 25400 : unit == 1 ? 10000 : 1000;
+}
+bool setupPage(QWidget *, Book &, bool);
+bool layoutPicker(QWidget *, Book &, int, QStringList);
+bool properties(QWidget *, Book &, int, int, int, int);
+QPixmap thumbnail(const Book &, int, QSize);

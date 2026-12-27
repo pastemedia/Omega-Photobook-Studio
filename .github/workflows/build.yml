@@ -12,6 +12,7 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
       - run: for f in build/press-*/*.pdf; do qpdf --check "$f" || exit 1; done
       - run: qpdf --check build/wedding.pdf && qpdf --check build/sample.pdf && test "$(qpdf --show-npages build/sample.pdf)" = 4
+      - run: qpdf --check build/single.pdf && qpdf --check build/spreads.pdf && test "$(qpdf --show-npages build/spreads.pdf)" = 3
       - run: QT_QPA_PLATFORM=offscreen build/OmegaPhotobookStudio --smoke
   windows:
     runs-on: windows-2022

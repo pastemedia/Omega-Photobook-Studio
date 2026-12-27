@@ -130,8 +130,14 @@ QStringList Book::check(int ppi) const {
   QStringList issues;
   for (int i = 0; i < sheets.size(); i++) {
     auto &s = sheets[i];
-    if (s.frames.empty() && s.title.isEmpty() && s.subtitle.isEmpty())
+    if (s.frames.empty() && s.elements.empty() && s.title.isEmpty() &&
+        s.subtitle.isEmpty())
       issues << QString("Sheet %1 is blank").arg(i + 1);
+    for (auto &e : s.elements)
+      require(e.type >= 0 && e.type <= 7 && e.points >= 1 && e.points <= 500 &&
+                  e.color.isValid() && e.rect.isValid() &&
+                  QRect(0, 0, span(i), height).contains(e.rect),
+              "Invalid element");
     for (auto &f : s.frames) {
       require(assets.contains(f.asset) && f.rect.width() > 0 &&
                   f.rect.height() > 0 &&
@@ -193,13 +199,51 @@ static void sprig(QPainter &p, QPointF root, double length, QColor color) {
   p.restore();
 }
 
+static void composite(QPainter &out, QRect rect, Fade fade,
+                      const std::function<void(QPainter &)> &paint) {
+  if (!fade.mode) {
+    out.save();
+    out.setOpacity(fade.start / 100.);
+    paint(out);
+    out.restore();
+    return;
+  }
+  double density = qMin(300. / 25400, qAbs(out.combinedTransform().m11()));
+  QSize size(qMax(1, qRound(rect.width() * density)),
+             qMax(1, qRound(rect.height() * density)));
+  require(qint64(size.width()) * size.height() <= 85000000,
+          "Opacity layer is too large");
+  QImage layer(size, QImage::Format_ARGB32_Premultiplied);
+  require(!layer.isNull(), "Insufficient memory for fade");
+  layer.fill(Qt::transparent);
+  QPainter p(&layer);
+  p.setRenderHints(out.renderHints());
+  p.scale(double(size.width()) / rect.width(),
+          double(size.height()) / rect.height());
+  p.translate(-rect.topLeft());
+  paint(p);
+  p.resetTransform();
+  p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+  QGradient mask = QLinearGradient(0, 0, fade.mode == 1 ? size.width() : 0,
+                                   fade.mode == 2 ? size.height() : 0);
+  if (fade.mode == 3) {
+    mask = QRadialGradient(.5, .5, .5);
+    mask.setCoordinateMode(QGradient::ObjectBoundingMode);
+  }
+  mask.setColorAt(0, QColor(0, 0, 0, qRound(fade.start * 2.55)));
+  mask.setColorAt(1, QColor(0, 0, 0, qRound(fade.end * 2.55)));
+  p.fillRect(layer.rect(), mask);
+  p.end();
+  out.drawImage(rect, layer);
+}
+
 void Book::draw(QPainter &p, int i, bool preview) const {
   p.save();
   p.setRenderHint(QPainter::SmoothPixmapTransform);
   const auto &style = themes().at(sheets[i].theme);
   p.fillRect(QRect(0, 0, span(i), height), QColor(style.paper));
   auto &s = sheets[i];
-  auto label = [&](QRect r, QString str, int size) {
+  auto label = [&](QPainter &p, QRect r, QString str, int size) {
     if (str.isEmpty())
       return;
     p.save();
@@ -214,93 +258,128 @@ void Book::draw(QPainter &p, int i, bool preview) const {
     p.restore();
   };
   for (auto &f : s.frames) {
-    auto &a = assets.constFind(f.asset).value();
-    auto im = preview ? a.proxy : decode(a.bytes, 0);
-    double scale = scaleFor(f, a.pixels);
-    double w = f.rect.width() / scale / a.pixels.width() * im.width(),
-           h = f.rect.height() / scale / a.pixels.height() * im.height();
-    auto path = mount(s.layout, f.rect);
-    p.save();
-    if (!path.isEmpty()) {
-      p.setRenderHint(QPainter::Antialiasing);
-      p.setClipPath(path, Qt::IntersectClip);
-    }
-    p.drawImage(QRectF(f.rect), im,
-                QRectF((im.width() - w) * f.x, (im.height() - h) * f.y, w, h));
-    p.restore();
-    if (!path.isEmpty()) {
+    composite(p, f.rect, f.fade, [&](QPainter &p) {
+      auto &a = assets.constFind(f.asset).value();
+      auto im = preview ? a.proxy : decode(a.bytes, 0);
+      double scale = scaleFor(f, a.pixels);
+      double w = f.rect.width() / scale / a.pixels.width() * im.width(),
+             h = f.rect.height() / scale / a.pixels.height() * im.height();
+      auto path = mount(s.layout, f.rect);
       p.save();
-      p.setRenderHint(QPainter::Antialiasing);
-      double unit = qMin(height, width);
-      for (double margin : {unit / 125, unit / 75}) {
-        p.setPen(QPen(QColor(style.accent),
-                      margin == unit / 125 ? unit / 470 : unit / 1050));
-        p.drawPath(mount(s.layout, QRectF(f.rect).adjusted(-margin, -margin,
-                                                           margin, margin)));
+      if (!path.isEmpty()) {
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setClipPath(path, Qt::IntersectClip);
       }
-      if (s.layout != "Heirloom")
-        sprig(p, QPointF(width * .5, f.rect.bottom() + unit * .026), unit * .17,
-              QColor(style.accent));
+      p.drawImage(
+          QRectF(f.rect), im,
+          QRectF((im.width() - w) * f.x, (im.height() - h) * f.y, w, h));
       p.restore();
-    }
-    int cap = f.rect.height() / 6;
-    label({f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(), cap},
-          f.caption, qMin(cap / 2, height / 45));
+      if (!path.isEmpty()) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        double unit = qMin(height, width);
+        for (double margin : {unit / 125, unit / 75}) {
+          p.setPen(QPen(QColor(style.accent),
+                        margin == unit / 125 ? unit / 470 : unit / 1050));
+          p.drawPath(mount(s.layout, QRectF(f.rect).adjusted(-margin, -margin,
+                                                             margin, margin)));
+        }
+        if (s.layout != "Heirloom")
+          sprig(p, QPointF(width * .5, f.rect.bottom() + unit * .026),
+                unit * .17, QColor(style.accent));
+        p.restore();
+      }
+      int cap = f.rect.height() / 6;
+      label(p, {f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(), cap},
+            f.caption, qMin(cap / 2, height / 45));
+    });
   }
-  if (s.theme) {
-    const int unit = qMin(height, width);
-    bool facing = span(i) > width;
-    bool side =
-        facing && s.frames.size() == 1 &&
-        (s.frames[0].rect.right() < width || s.frames[0].rect.left() >= width);
-    int cx = facing && (!side || s.frames[0].rect.x() < width) ? 3 * width / 2
-                                                               : width / 2;
-    int cy = side || s.frames.empty() ? height / 2 : height - height / 12;
-    bool text = !s.title.isEmpty() || !s.subtitle.isEmpty();
-    if (text && !side && !s.frames.isEmpty())
-      p.fillRect(QRect(cx - width / 2, height - height / 6, width, height / 6),
-                 QColor(style.paper));
-    if (side)
-      sprig(p, QPointF(cx, cy + unit * .16), unit * .14, QColor(style.accent));
-    if (text || side) {
+  composite(p, QRect(0, 0, span(i), height), s.titleFade, [&](QPainter &p) {
+    if (s.theme) {
+      const int unit = qMin(height, width);
+      bool facing = span(i) > width;
+      bool side = facing && s.frames.size() == 1 &&
+                  (s.frames[0].rect.right() < width ||
+                   s.frames[0].rect.left() >= width);
+      int cx = facing && (!side || s.frames[0].rect.x() < width) ? 3 * width / 2
+                                                                 : width / 2;
+      int cy = side || s.frames.empty() ? height / 2 : height - height / 12;
+      bool text = !s.title.isEmpty() || !s.subtitle.isEmpty();
+      if (text && !side && !s.frames.isEmpty())
+        p.fillRect(
+            QRect(cx - width / 2, height - height / 6, width, height / 6),
+            QColor(style.paper));
+      if (side)
+        sprig(p, QPointF(cx, cy + unit * .16), unit * .14,
+              QColor(style.accent));
+      if (text || side) {
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(QColor(style.accent), unit / 900.));
+        int y = cy - (text ? unit / 15 : 0), d = unit / 105;
+        for (int sign : {-1, 1})
+          p.drawLine(cx + sign * d * 2, y, cx + sign * unit / 9, y);
+        p.drawPolygon(
+            QPolygon{{cx - d, y}, {cx, y - d}, {cx + d, y}, {cx, y + d}});
+        auto line = [&](QString str, QString family, int size, int center,
+                        QColor color, bool italic) {
+          if (str.isEmpty())
+            return;
+          QFont f(family);
+          f.setItalic(italic);
+          f.setPixelSize(size);
+          double length = QFontMetricsF(f).horizontalAdvance(str);
+          if (length > .86 * width)
+            f.setPixelSize(qMax(1, int(size * .86 * width / length)));
+          p.setFont(f);
+          p.setPen(color);
+          p.drawText(QRect(cx - width / 2, center - size, width, 2 * size),
+                     Qt::AlignCenter | Qt::TextSingleLine, str);
+        };
+        line(s.title, style.font, unit / 18,
+             cy - (s.subtitle.isEmpty() ? 0 : unit / 100), QColor(style.ink),
+             s.theme == 3);
+        line(s.subtitle, "Segoe UI", unit / 42, cy + unit / 23,
+             QColor(style.ink), false);
+      }
+      return;
+    }
+    int band = height / 7;
+    label(p,
+          {0, s.frames.empty() ? (height - band) / 2 : height - band, span(i),
+           band},
+          s.title, height / 20);
+  });
+  for (auto &e : s.elements)
+    composite(p, e.rect, e.fade, [&](QPainter &p) {
       p.setRenderHint(QPainter::Antialiasing);
-      p.setPen(QPen(QColor(style.accent), unit / 900.));
-      int y = cy - (text ? unit / 15 : 0), d = unit / 105;
-      for (int sign : {-1, 1})
-        p.drawLine(cx + sign * d * 2, y, cx + sign * unit / 9, y);
-      p.drawPolygon(
-          QPolygon{{cx - d, y}, {cx, y - d}, {cx + d, y}, {cx, y + d}});
-      auto line = [&](QString str, QString family, int size, int center,
-                      QColor color, bool italic) {
-        if (str.isEmpty())
-          return;
-        QFont f(family);
-        f.setItalic(italic);
-        f.setPixelSize(size);
-        double length = QFontMetricsF(f).horizontalAdvance(str);
-        if (length > .86 * width)
-          f.setPixelSize(qMax(1, int(size * .86 * width / length)));
-        p.setFont(f);
-        p.setPen(color);
-        p.drawText(QRect(cx - width / 2, center - size, width, 2 * size),
-                   Qt::AlignCenter | Qt::TextSingleLine, str);
-      };
-      line(s.title, style.font, unit / 18,
-           cy - (s.subtitle.isEmpty() ? 0 : unit / 100), QColor(style.ink),
-           s.theme == 3);
-      line(s.subtitle, "Segoe UI", unit / 42, cy + unit / 23, QColor(style.ink),
-           false);
-    }
-    p.restore();
-    return;
-  }
-  int band = height / 7;
-  label({0, s.frames.empty() ? (height - band) / 2 : height - band, span(i),
-         band},
-        s.title, height / 20);
+      p.setClipRect(e.rect, Qt::IntersectClip);
+      p.setPen(Qt::NoPen);
+      p.setBrush(e.color);
+      auto r = e.rect;
+      if (e.type < 3) {
+        QFont font(e.type == 0 ? "Georgia" : "Segoe UI");
+        font.setBold(e.type == 0);
+        font.setPixelSize(qRound(e.points * 25400. / 72));
+        p.setFont(font);
+        p.setPen(e.color);
+        p.drawText(r, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, e.text);
+      } else if (e.type == 3)
+        p.drawRect(r);
+      else if (e.type == 4)
+        p.drawEllipse(r);
+      else if (e.type == 5)
+        p.drawPolygon(QPolygon{QPoint(r.center().x(), r.top()), r.bottomLeft(),
+                               r.bottomRight()});
+      else if (e.type == 6)
+        p.drawRoundedRect(r, r.height() * .16, r.height() * .16);
+      else {
+        p.setPen(QPen(e.color, e.points * 25400. / 72));
+        p.drawLine(r.left(), r.center().y(), r.right(), r.center().y());
+      }
+    });
   p.restore();
 }
-void Book::proof(QString path) const {
+void Book::proof(QString path, bool spreads) const {
   check();
   QSaveFile out(path);
   require(out.open(QIODevice::WriteOnly), "Cannot open PDF output");
@@ -315,11 +394,17 @@ void Book::proof(QString path) const {
     QPainter p;
     require(p.begin(&pdf), "Cannot start PDF");
     for (int i = 0; i < sheets.size(); i++)
-      for (int side = 0; side < span(i) / width; side++) {
+      for (int side = 0; side < (spreads ? 1 : span(i) / width); side++) {
+        int paper = spreads ? span(i) : width;
+        if (spreads && i)
+          require(pdf.setPageSize(QPageSize(
+                      QSizeF(paper / 1000., height / 1000.),
+                      QPageSize::Millimeter, "Sheet", QPageSize::ExactMatch)),
+                  "Invalid paper");
         if (i || side)
           require(pdf.newPage(), "Cannot add page");
         p.save();
-        p.scale(double(pdf.width()) / width, double(pdf.height()) / height);
+        p.scale(double(pdf.width()) / paper, double(pdf.height()) / height);
         p.translate(-side * width, 0);
         draw(p, i, false);
         p.restore();
@@ -328,36 +413,41 @@ void Book::proof(QString path) const {
   }
   require(out.commit(), "Cannot save proof");
 }
-void Book::lab(QString dir, int dpi) const {
+void Book::lab(QString dir, int dpi, bool singles) const {
   require(check(dpi).empty(),
           "Resolve blank sheets and resolution warnings first");
   require(!QFileInfo::exists(dir), "Choose a new output directory");
   QTemporaryDir temp(QFileInfo(dir).absolutePath() + "/.lab-XXXXXX");
   require(temp.isValid(), "Cannot stage export");
   QJsonObject hashes;
+  int serial = 0;
   for (int i = 0; i < sheets.size(); i++) {
-    auto pixels = [&](int um) {
-      return qRound(
-          omega::to_pixels(um / 1000., omega::PhysicalUnit::Millimeters, dpi));
-    };
-    QSize size(pixels(span(i)), pixels(height));
-    require(qint64(size.width()) * size.height() <= 80000000,
-            "Spread exceeds memory limit");
-    QImage img(size, QImage::Format_RGB32);
-    require(!img.isNull(), "Out of memory");
-    img.setDotsPerMeterX(qRound(dpi / .0254));
-    img.setDotsPerMeterY(img.dotsPerMeterX());
-    img.setColorSpace(QColorSpace::SRgb);
-    QPainter p(&img);
-    p.scale(double(size.width()) / span(i), double(size.height()) / height);
-    draw(p, i, false);
-    p.end();
-    QString name = QString("sheet-%1.jpg").arg(i + 1, 4, 10, QChar('0'));
-    QFile file(temp.filePath(name));
-    require(file.open(QIODevice::ReadWrite) && img.save(&file, "JPEG", 98) &&
-                file.seek(0),
-            "Image export failed");
-    hashes[name] = digest(file.readAll());
+    for (int side = 0; side < (singles ? span(i) / width : 1); side++) {
+      int paper = singles ? width : span(i);
+      auto pixels = [&](int um) {
+        return qRound(omega::to_pixels(um / 1000.,
+                                       omega::PhysicalUnit::Millimeters, dpi));
+      };
+      QSize size(pixels(paper), pixels(height));
+      require(qint64(size.width()) * size.height() <= 80000000,
+              "Spread exceeds memory limit");
+      QImage img(size, QImage::Format_RGB32);
+      require(!img.isNull(), "Out of memory");
+      img.setDotsPerMeterX(qRound(dpi / .0254));
+      img.setDotsPerMeterY(img.dotsPerMeterX());
+      img.setColorSpace(QColorSpace::SRgb);
+      QPainter p(&img);
+      p.scale(double(size.width()) / paper, double(size.height()) / height);
+      p.translate(-side * width, 0);
+      draw(p, i, false);
+      p.end();
+      QString name = QString("sheet-%1.jpg").arg(++serial, 4, 10, QChar('0'));
+      QFile file(temp.filePath(name));
+      require(file.open(QIODevice::ReadWrite) && img.save(&file, "JPEG", 98) &&
+                  file.seek(0),
+              "Image export failed");
+      hashes[name] = digest(file.readAll());
+    }
   }
   QFile m(temp.filePath("manifest.json"));
   auto data =

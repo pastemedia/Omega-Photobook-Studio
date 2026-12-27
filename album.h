@@ -18,6 +18,18 @@ struct Asset {
   bool favorite = false;
   QString event;
 };
+struct Fade {
+  int mode = 0, start = 100, end = 0;
+};
+struct Element {
+  int type = 0;
+  QRect rect;
+  QString text;
+  QColor color = QColor("#163e39");
+  int points = 24;
+  Fade fade;
+};
+QList<QRect> pageGrid(int width, int height, int count, int style);
 struct Frame {
   QString asset;
   QRect rect; // integer micrometres
@@ -25,6 +37,7 @@ struct Frame {
   QString caption;
   bool pinned = false;
   QString id = uid();
+  Fade fade;
 };
 struct Spread {
   QString title;
@@ -33,6 +46,8 @@ struct Spread {
   QString id = uid();
   QString layout, subtitle;
   int theme = 0;
+  QList<Element> elements;
+  Fade titleFade;
 };
 struct WeddingOptions {
   int theme = 1, density = 3, seed = 0;
@@ -53,6 +68,8 @@ struct Book {
   QList<Spread> sheets = {{"Our story"}, {}, {"Back cover"}};
   QMap<QString, Asset> assets;
   QStringList order;
+  int unit = 0, spacing = 10000, margin = 5000;
+  bool grid = false, guides = true, snap = false;
   int pages() const { return 2 * sheets.size() - 2; }
   int span(int i) const {
     return i == 0 || i == sheets.size() - 1 ? width : width * 2;
@@ -66,8 +83,8 @@ struct Book {
   static Book open(QString);
   QStringList check(int ppi = 250) const;
   void draw(QPainter &, int, bool preview) const;
-  void proof(QString) const;
-  void lab(QString, int dpi) const;
+  void proof(QString, bool spreads = false) const;
+  void lab(QString, int dpi, bool singles = false) const;
 };
 QList<QRect> recipe(int w, int h, int count, int variant);
 QString digest(const QByteArray &);

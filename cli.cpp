@@ -40,14 +40,15 @@ int main(int argc, char **argv) {
     }
     require(a[1] == "export", "Unknown command");
     auto path = opt("--output"), preset = opt("--preset");
-    if (preset == "proof" && path.endsWith(".pdf", Qt::CaseInsensitive) &&
+    if ((preset == "proof" || preset == "proof-spreads") &&
+        path.endsWith(".pdf", Qt::CaseInsensitive) &&
         QFileInfo(path) != QFileInfo(a[2]))
-      b.proof(path);
-    else if (preset == "lab-spreads")
-      b.lab(path, 300);
+      b.proof(path, preset == "proof-spreads");
+    else if (preset == "lab-spreads" || preset == "lab-pages")
+      b.lab(path, 300, preset == "lab-pages");
     else
-      throw std::runtime_error(
-          "Use proof with a PDF path or lab-spreads with a new directory");
+      throw std::runtime_error("Use proof or proof-spreads with a PDF path, "
+                               "lab-pages or lab-spreads with a new directory");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();

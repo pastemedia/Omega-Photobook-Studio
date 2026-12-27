@@ -1,6 +1,16 @@
 #include "album.h"
 #include <zip.h>
 namespace {
+QJsonArray alpha(Fade f) { return {f.mode, f.start, f.end}; }
+Fade fade(QJsonValue v) {
+  auto a = v.toArray();
+  require(a.size() == 3, "Invalid opacity");
+  Fade f{a[0].toInt(-1), a[1].toInt(-1), a[2].toInt(-1)};
+  require(f.mode >= 0 && f.mode <= 3 && f.start >= 0 && f.start <= 100 &&
+              f.end >= 0 && f.end <= 100,
+          "Invalid opacity");
+  return f;
+}
 constexpr qint64 limit = 1024LL * 1024 * 1024;
 using Zip = std::unique_ptr<zip_t, decltype(&zip_discard)>;
 QString assetPath(QString key) { return "assets/original/" + key; }
@@ -19,7 +29,16 @@ void Book::save(QString path) const {
   check();
   QJsonArray pages, library;
   for (auto &s : sheets) {
-    QJsonArray frames;
+    QJsonArray frames, items;
+    for (auto &e : s.elements)
+      items.append(
+          QJsonObject{{"type", e.type},
+                      {"rect", QJsonArray{e.rect.x(), e.rect.y(),
+                                          e.rect.width(), e.rect.height()}},
+                      {"text", e.text},
+                      {"color", e.color.name()},
+                      {"points", e.points},
+                      {"fade", alpha(e.fade)}});
     for (auto &f : s.frames)
       frames.append(
           QJsonObject{{"id", f.id},
@@ -30,10 +49,13 @@ void Book::save(QString path) const {
                       {"y", f.y},
                       {"zoom", f.zoom},
                       {"caption", f.caption},
+                      {"fade", alpha(f.fade)},
                       {"pinned", f.pinned}});
     pages.append(QJsonObject{{"id", s.id},
                              {"title", s.title},
                              {"layout", s.layout},
+                             {"elements", items},
+                             {"titleFade", alpha(s.titleFade)},
                              {"theme", s.theme},
                              {"subtitle", s.subtitle},
                              {"locked", s.locked},
@@ -48,12 +70,15 @@ void Book::save(QString path) const {
                                {"favorite", a.favorite},
                                {"event", a.event}});
   }
-  auto json = QJsonDocument(QJsonObject{{"version", 2},
-                                        {"widthUm", width},
-                                        {"heightUm", height},
-                                        {"library", library},
-                                        {"sheets", pages}})
-                  .toJson(QJsonDocument::Compact);
+  auto json =
+      QJsonDocument(QJsonObject{{"version", 3},
+                                {"view", QJsonArray{unit, spacing, margin, grid,
+                                                    guides, snap}},
+                                {"widthUm", width},
+                                {"heightUm", height},
+                                {"library", library},
+                                {"sheets", pages}})
+          .toJson(QJsonDocument::Compact);
   require(json.size() <= 16 * 1024 * 1024 && total + json.size() <= limit &&
               order.size() <= 10000 && sheets.size() <= 1002,
           "Portable project limit exceeded");
@@ -120,16 +145,30 @@ Book Book::open(QString path) {
   b.width = obj["widthUm"].toInt();
   b.height = obj["heightUm"].toInt();
   int version = obj["version"].toInt();
-  require((version == 1 || version == 2) && b.width >= 50000 &&
+  require((version >= 1 && version <= 3) && b.width >= 50000 &&
               b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
               obj["library"].isArray(),
           "Unsupported book");
+  if (version == 3) {
+    auto a = obj["view"].toArray();
+    require(a.size() == 6, "Invalid view");
+    b.unit = a[0].toInt(-1);
+    b.spacing = a[1].toInt();
+    b.margin = a[2].toInt(-1);
+    require(b.unit >= 0 && b.unit <= 2 && b.spacing >= 1000 &&
+                b.spacing <= 600000 && b.margin >= 0 &&
+                b.margin * 1LL * 2 < qMin(b.width, b.height),
+            "Invalid guides");
+    b.grid = a[3].toBool();
+    b.guides = a[4].toBool();
+    b.snap = a[5].toBool();
+  }
   for (auto item : obj["library"].toArray()) {
     auto a = item.toObject();
     auto key = a["id"].toString();
     require(b.add(a["name"].toString(), get(assetPath(key))) == key,
             "Asset hash mismatch");
-    if (version == 2) {
+    if (version >= 2) {
       require(a["favorite"].isBool() && a["event"].isString(),
               "Invalid photo tags");
       b.assets[key].favorite = a["favorite"].toBool();
@@ -151,13 +190,29 @@ Book Book::open(QString path) {
                 o["title"].isString(),
             "Invalid sheet");
     Spread s{o["title"].toString(), {}, o["locked"].toBool(), id(o)};
-    if (version == 2) {
+    if (version >= 2) {
       s.theme = o["theme"].toInt(-1);
       require(s.theme >= 0 && s.theme < themes().size() &&
                   o["layout"].isString() && o["subtitle"].isString(),
               "Unsupported wedding style");
       s.layout = o["layout"].toString();
       s.subtitle = o["subtitle"].toString();
+    }
+    if (version == 3) {
+      s.titleFade = fade(o["titleFade"]);
+      require(o["elements"].isArray(), "Invalid elements");
+      for (auto v : o["elements"].toArray()) {
+        auto a = v.toObject();
+        auto r = a["rect"].toArray();
+        require(r.size() == 4, "Invalid element");
+        for (auto c : r)
+          require(c.toInt(-1) >= 0 && c.toInt() <= 1200000, "Invalid bounds");
+        s.elements.append(Element{
+            a["type"].toInt(-1),
+            QRect(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt()),
+            a["text"].toString(), QColor(a["color"].toString()),
+            a["points"].toInt(), fade(a["fade"])});
+      }
     }
     for (auto value : o["frames"].toArray()) {
       auto a = value.toObject();
@@ -172,6 +227,8 @@ Book Book::open(QString path) {
           QRect(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt()),
           a["x"].toDouble(-1), a["y"].toDouble(-1), a["zoom"].toDouble(-1),
           a["caption"].toString(), a["pinned"].toBool(), id(a)});
+      if (version == 3)
+        s.frames.last().fade = fade(a["fade"]);
     }
     b.sheets.append(s);
   }

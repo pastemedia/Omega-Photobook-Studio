@@ -1,12 +1,20 @@
-# Omega Photobook Studio · 0.3 production preview
+# Omega Photobook Studio · 0.4 layout preview
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.3.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.4.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.3 opens version 1 projects and writes schema 2. Use Save As to retain an original for 0.1.
+**Project compatibility** — Version 0.4 opens project versions 1–3 and writes schema 3. Use Save As to keep an original for older versions.
+
+## Working with the layout editor
+
+1. Use **New** to select a standard size or enter custom single-page dimensions from 50 to 600 mm per edge. The inch, centimetre and millimetre selectors change display units. Internal dimensions remain in micrometres. **Grid / units** (Ctrl+G) adjusts units, grid spacing, snap and safe margins on an existing book. Safe margins and the fold never print.
+2. Import photos and select the target sheet from the thumbnails. Open **Page layouts** (Ctrl+L). Choose a cover, left page, right page or both. Reflow existing frames, replace with a selection or fill from unused photos. Select Balanced, Landscape, Portrait or Mixed and choose 1–12 photos per page. Both pages use the same count. Choose each side separately for different counts or styles. Use different counts on blank sides before adding crossing photos. Manual double-click placement and Wedding templates retain their own smaller limits.
+3. Use **Text** for headings, subheadings and wrapping paragraphs. **Shapes** adds rectangles, rounded rectangles, ellipses, triangles and lines. Enter dimensions and color, then drag to position. Double-click to edit. Alt-click through an overlay to select a photo. Select overlapping text or shapes from the Design menu, reorder them or press Delete. Overlays sit above the photo and title layers. Make text boxes tall enough for all lines. Check for clipped text visually.
+4. **Properties / opacity** (Ctrl+E) edits the selected element. Click empty canvas first to adjust the sheet title group. Choose uniform opacity, horizontal or vertical linear fade, or a radial gradient. Percentages range from fully transparent (0) to opaque (100). Reverse the endpoints to reverse a fade. The caption follows its photo. Gradient masks rasterize at up to 300 ppi.
+5. **Proof PDF** offers individual pages and double-width interior spreads. Export also offers single-page and spread RGB JPEG folders at 300 ppi. Covers remain separate. The CMYK workflow follows the binding specification.
 
 ## Face-aware crops
 
@@ -62,12 +70,14 @@ CTest creates synthetic fixtures in the build directory. The CLI uses Qt GUI ser
 omega-photobook-cli validate album.ophoto
 omega-photobook-cli preflight album.ophoto --profile profile.json --report report.json
 omega-photobook-cli export album.ophoto --preset proof --output proof.pdf
+omega-photobook-cli export album.ophoto --preset proof-spreads --output spreads.pdf
+omega-photobook-cli export album.ophoto --preset lab-pages --output pages
 omega-photobook-cli export album.ophoto --preset lab-spreads --output delivery
 ```
 
 ## Constraints and remaining work
 
-- v2 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. A single local recovery snapshot is attempted every minute when dirty. Run one editor instance at a time.
+- v3 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. A single local recovery snapshot is attempted every minute when dirty. Run one editor instance at a time.
 - Automatic event detection, culling, numerical ratings, free transforms, linked files, a durable edit journal, a disk catalog and bounded background workers remain pending. Larger libraries and high-resolution exports can block the UI. Qt uses installed fonts and local image plugins.
 - This is a proof workflow. Complete shop profile calibration, revision approval locking and independent standards validation before any production pilot. Validate on Windows and low-memory hardware. Complete distribution notices, dependency audit, SBOM, signed installer and operator acceptance before release.
 

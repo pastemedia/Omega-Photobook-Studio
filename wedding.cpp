@@ -179,11 +179,12 @@ Book Book::wedding(const WeddingOptions &o) const {
   QList<int> available;
   for (int i = 0; i < sheets.size(); i++) {
     const auto &s = sheets[i];
-    bool keep = i == 0 || i == sheets.size() - 1 || protectedSheet(s) ||
-                !s.title.isEmpty() || !s.subtitle.isEmpty() ||
-                (o.unusedOnly && !s.frames.empty());
+    bool keep = !s.elements.empty() || i == 0 || i == sheets.size() - 1 ||
+                protectedSheet(s) || !s.title.isEmpty() ||
+                !s.subtitle.isEmpty() || (o.unusedOnly && !s.frames.empty());
     for (auto &f : s.frames)
-      keep |= !f.caption.isEmpty() || f.zoom != 1 || f.x != .5 || f.y != .5;
+      keep |= f.fade.mode != 0 || f.fade.start != 100 || !f.caption.isEmpty() ||
+              f.zoom != 1 || f.x != .5 || f.y != .5;
     if (keep) {
       for (auto &f : s.frames)
         used.insert(f.asset);
