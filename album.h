@@ -116,7 +116,14 @@ struct Spread {
   }
 };
 QTransform rotation(QRect, double);
-bool drawType(QPainter *, const Element &);
+struct TextInteraction {
+  int cursor = 0, anchor = 0;
+  std::optional<QPointF> hit;
+};
+bool drawType(QPainter *, const Element &, TextInteraction *editing = nullptr);
+QRect folderBounds(const Spread &, int);
+Spread transformFolder(const Spread &, int, QRect target, double degrees,
+                       QRect paper);
 struct WeddingOptions {
   int theme = 1, density = 3, seed = 0;
   bool panorama = false, unusedOnly = false, byName = false;

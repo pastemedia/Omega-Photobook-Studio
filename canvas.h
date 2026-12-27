@@ -22,6 +22,8 @@ public:
     auto offset = anchor - centerPoint();
     pan = offset - (offset - pan) * (next / zoom);
     zoom = next;
+    if (typing)
+      placeTextBar();
     if (zoomChanged)
       zoomChanged(qRound(100 * zoom));
     update();
@@ -29,6 +31,10 @@ public:
   void fit() {
     pan = {};
     zoomTo(1, centerPoint());
+  }
+  void resizeEvent(QResizeEvent *) override {
+    if (typing)
+      placeTextBar();
   }
   void wheelEvent(QWheelEvent *e) override {
     double amount = e->angleDelta().y();
@@ -56,7 +62,176 @@ public:
   QPointF start;
   double angle = 0, initial = 0;
   QLineF line;
+  // Qt handles editing, selection, clipboard and undo. Paint its document
+  // through the same layout as export, including rotation and tracking.
+  QTextEdit *input = new QTextEdit(this);
+  QFrame *textBar = new QFrame(this);
+  QLabel *textStatus = new QLabel;
+  bool typing = false, selecting = false;
+  Element draft;
+  std::function<void(bool)> textMode;
+  std::function<void(int, const Element &)> saveText;
+  void formatText(int key) {
+    auto old = input->currentCharFormat();
+    QTextCharFormat f;
+    auto &a = draft.font;
+    if (key == Qt::Key_B) {
+      int weight = old.hasProperty(QTextFormat::FontWeight) ? old.fontWeight()
+                   : a.weight                               ? a.weight
+                   : draft.type == 0                        ? 700
+                                                            : 400;
+      f.setFontWeight(weight >= 600 ? 400 : 700);
+    } else if (key == Qt::Key_I)
+      f.setFontItalic(!(old.hasProperty(QTextFormat::FontItalic)
+                            ? old.fontItalic()
+                            : a.italic));
+    else
+      f.setFontUnderline(!(old.hasProperty(QTextFormat::TextUnderlineStyle)
+                               ? old.fontUnderline()
+                               : a.underline));
+    input->mergeCurrentCharFormat(f);
+    input->setFocus();
+  }
+  void finishText(bool apply) {
+    if (!typing)
+      return;
+    if (apply && draft.text.trimmed().isEmpty()) {
+      textStatus->setText("Enter text or cancel");
+      input->setFocus();
+      return;
+    }
+    typing = selecting = false;
+    textBar->hide();
+    input->hide();
+    unsetCursor();
+    setFocus();
+    if (textMode)
+      textMode(false);
+    if (apply && input->document()->isModified() && saveText)
+      saveText(key(), draft);
+    update();
+  }
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if (typing && object == input) {
+      if (event->type() == QEvent::ShortcutOverride) {
+        event->accept();
+        return true;
+      }
+      if (event->type() == QEvent::KeyPress) {
+        auto e = static_cast<QKeyEvent *>(event);
+        int k = e->key();
+        bool ctrl = e->modifiers() & Qt::ControlModifier;
+        if (k == Qt::Key_Escape ||
+            (ctrl && (k == Qt::Key_Return || k == Qt::Key_Enter))) {
+          finishText(k != Qt::Key_Escape);
+          return true;
+        }
+        if (ctrl && (k == Qt::Key_B || k == Qt::Key_I || k == Qt::Key_U)) {
+          formatText(k);
+          return true;
+        }
+      }
+    }
+    return QWidget::eventFilter(object, event);
+  }
+  QPointF textPoint(QPointF pt) const {
+    return rotation(draft.rect, -draft.layer.angle)
+        .map(view.inverted().map(pt));
+  }
+  void placeCaret(QPointF pt, bool extend) {
+    TextInteraction state;
+    state.hit = textPoint(pt);
+    drawType(nullptr, draft, &state);
+    auto c = input->textCursor();
+    c.setPosition(state.cursor,
+                  extend ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
+    input->setTextCursor(c);
+    input->setFocus();
+    update();
+  }
+  void placeTextBar() {
+    auto center = view.map(QRectF(draft.rect).center());
+    auto size = textBar->sizeHint().boundedTo(QSize(width() - 8, 60));
+    textBar->setGeometry(
+        (width() - size.width()) / 2,
+        center.y() < height() / 2 ? height() - size.height() - 8 : 26,
+        size.width(), size.height());
+  }
+  void beginText(std::optional<QPointF> pt = {}) {
+    if (typing || element < 0 || page().fixed(key()) ||
+        page().hidden(page().layer(key())) ||
+        page().elements[element].type >= 3)
+      return;
+    cancel();
+    draft = page().elements[element];
+    loadText(*input, draft);
+    input->document()->setModified(false);
+    typing = true;
+    if (textMode)
+      textMode(true);
+    textStatus->setText(drawType(nullptr, draft) ? "Edit text" : "Overflow");
+    placeTextBar();
+    textBar->show();
+    input->show();
+    input->setFocus();
+    setCursor(Qt::IBeamCursor);
+    if (pt)
+      placeCaret(*pt, false);
+    else
+      input->selectAll();
+    update();
+  }
   Canvas() {
+    input->hide();
+    input->setGeometry(-10, -10, 2, 2);
+    input->setAcceptRichText(false);
+    input->setTabChangesFocus(false);
+    input->setLineWrapMode(QTextEdit::NoWrap);
+    input->installEventFilter(this);
+    connect(input, &QTextEdit::textChanged, this, [this] {
+      if (!typing)
+        return;
+      draft.text = input->toPlainText();
+      draft.runs = inlineFormats(*input);
+      textStatus->setText(drawType(nullptr, draft) ? "Edit text" : "Overflow");
+      placeTextBar();
+      update();
+    });
+    connect(input, &QTextEdit::cursorPositionChanged, this,
+            [this] { update(); });
+    connect(input, &QTextEdit::selectionChanged, this, [this] { update(); });
+    textBar->hide();
+    textBar->setObjectName("inlineType");
+    textBar->setStyleSheet(
+        "QFrame#inlineType{background:#183f38;border-radius:7px;} "
+        "QLabel{color:white;padding:3px;} "
+        "QPushButton{background:#eff8f4;color:#173f36;padding:5px "
+        "8px;border-radius:4px;} QPushButton:hover{background:#b9e9d7;}");
+    auto row = new QHBoxLayout(textBar);
+    row->setContentsMargins(7, 6, 7, 6);
+    row->setSpacing(4);
+    textStatus->setMinimumWidth(0);
+    textStatus->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    row->addWidget(textStatus);
+    for (QString name : {"B", "I", "U", "Cancel", "Done"}) {
+      auto button = new QPushButton(name);
+      button->setFocusPolicy(Qt::NoFocus);
+      auto f = button->font();
+      f.setBold(name == "B");
+      f.setItalic(name == "I");
+      f.setUnderline(name == "U");
+      button->setFont(f);
+      button->setToolTip(name == "Done"     ? "Apply • Ctrl+Enter"
+                         : name == "Cancel" ? "Discard • Esc"
+                                            : "Ctrl+" + name);
+      connect(button, &QPushButton::clicked, this, [this, name] {
+        if (name.size() == 1)
+          formatText(name.at(0).unicode());
+        else
+          finishText(name == "Done");
+      });
+      row->addWidget(button);
+    }
     setAcceptDrops(true);
     setMinimumSize(320, 240);
     setFocusPolicy(Qt::StrongFocus);
@@ -66,15 +241,12 @@ public:
   }
   const Spread &page() const { return book->sheets.at(sheet); }
   int folder = 0;
-  std::function<void(int, QPoint)> moveGroup;
+  std::function<void(int, QRect, double)> moveGroup;
   QRect groupBox() const {
-    QRect box;
-    if (folder && page().folders.contains(folder) &&
-        !page().hidden(page().layer(folder)))
-      for (int id : page().stack())
-        if (id && page().ancestors(page().layer(id)).contains(folder))
-          box |= page().bounds(id);
-    return box;
+    if (!folder || !page().folders.contains(folder) ||
+        page().hidden(page().layer(folder)))
+      return {};
+    return folderBounds(page(), folder);
   }
   int key() const { return element >= 0 ? -element - 1 : selected + 1; }
   void cancel() {
@@ -115,6 +287,16 @@ public:
     return pts;
   }
   int grip(QPointF pos) const {
+    if (folder) {
+      auto box = groupBox();
+      if (!box.isValid() || page().fixed(folder))
+        return -1;
+      auto points = grips(box, 0);
+      for (int i = 8; i >= 0; i -= 2)
+        if (QLineF(pos, points[i]).length() < 8)
+          return i;
+      return -1;
+    }
     int k = key();
     if (!k || page().fixed(k) || page().hidden(page().layer(k)))
       return -1;
@@ -146,7 +328,31 @@ public:
     p.scale(s, s);
     view = p.transform();
     p.fillRect(paper().translated(0, 4 / s), QColor("#c7d2cc"));
-    book->draw(p, sheet, true);
+    QString feedback;
+    bool invalid = false;
+    if (typing) {
+      Book preview = *book;
+      preview.sheets[sheet].layer(key()).hidden = true;
+      preview.draw(p, sheet, true);
+    } else if (folder && ghost.isValid()) {
+      try {
+        Book preview = *book;
+        preview.sheets[sheet] =
+            transformFolder(page(), folder, ghost, angle, paper());
+        preview.draw(p, sheet, true);
+        feedback = handle == 8 ? QString::number(angle, 'f', 1) + "°"
+                   : handle >= 0
+                       ? QString::number(
+                             100. * ghost.width() / original.width(), 'f', 1) +
+                             "%"
+                       : QString("Move group");
+      } catch (const std::exception &ex) {
+        invalid = true;
+        feedback = QString::fromUtf8(ex.what());
+        book->draw(p, sheet, true);
+      }
+    } else
+      book->draw(p, sheet, true);
     if (page().frames.empty() && page().elements.empty() &&
         page().title.isEmpty()) {
       p.save();
@@ -224,28 +430,50 @@ public:
     }
     p.restore();
     p.drawText(2, 13, units[book->unit]);
-    if (folder) {
-      auto box = ghost.isValid() ? ghost : groupBox();
-      if (box.isValid()) {
-        p.setPen(QPen(QColor("#156458"), 2, Qt::DashLine));
-        p.setBrush(Qt::NoBrush);
-        p.drawRect(view.mapRect(QRectF(box)));
-      }
+    if (typing) {
+      placeTextBar();
+      p.setTransform(rotation(draft.rect, draft.layer.angle) * view);
+      p.setPen(QPen(QColor("#14998b"), 0));
+      p.setBrush(Qt::NoBrush);
+      p.drawRect(draft.rect);
+      auto c = input->textCursor();
+      TextInteraction state{c.position(), c.anchor(), {}};
+      drawType(&p, draft, &state);
+      return;
     }
-    int k = key();
+    int k = folder ? folder : key();
     if (k && !page().hidden(page().layer(k))) {
+      auto bounds = folder ? groupBox() : page().bounds(k);
+      if (!bounds.isValid())
+        return;
       auto pts = ghost.isValid()
                      ? grips(ghost, angle)
-                     : grips(page().bounds(k), page().layer(k).angle);
-      p.setPen(QPen(QColor("#14785f"), 1.5));
+                     : grips(bounds, folder ? 0 : page().layer(k).angle);
+      QColor edge(invalid ? "#ac3c36" : "#14785f");
+      p.setPen(QPen(edge, 1.5, folder ? Qt::DashLine : Qt::SolidLine));
+      p.setBrush(Qt::NoBrush);
       p.drawPolygon(QPolygonF{pts[0], pts[2], pts[4], pts[6]});
       if (!page().fixed(k)) {
+        p.setPen(QPen(edge, 1.5));
         p.setBrush(Qt::white);
         p.drawLine(pts[1], pts[8]);
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 8; i += folder ? 2 : 1)
           p.drawRect(QRectF(pts[i] - QPointF(4, 4), QSizeF(8, 8)));
         p.setBrush(QColor("#f7b457"));
         p.drawEllipse(pts[8], 5, 5);
+      }
+      if (!feedback.isEmpty()) {
+        p.setFont(QWidget::font());
+        int w = qMin(width() - 44,
+                     p.fontMetrics().horizontalAdvance(feedback) + 28);
+        QRect badge((width() - w) / 2, height() - 42, w, 30);
+        p.setPen(Qt::NoPen);
+        p.setBrush(edge);
+        p.drawRoundedRect(badge, 6, 6);
+        p.setPen(Qt::white);
+        p.drawText(
+            badge, Qt::AlignCenter,
+            p.fontMetrics().elidedText(feedback, Qt::ElideRight, w - 10));
       }
     }
   }
@@ -263,6 +491,15 @@ public:
   void mousePressEvent(QMouseEvent *e) override {
     cancel();
     auto pt = e->position();
+    if (typing) {
+      if (!QRectF(draft.rect).contains(textPoint(pt)))
+        finishText(true);
+      else {
+        selecting = true;
+        placeCaret(pt, e->modifiers().testFlag(Qt::ShiftModifier));
+      }
+      return;
+    }
     if (e->button() == Qt::MiddleButton ||
         (hand && e->button() == Qt::LeftButton)) {
       panning = true;
@@ -298,9 +535,15 @@ public:
         return;
       }
     }
+    if (folder && handle >= 0) {
+      original = groupBox();
+      initial = angle = 0;
+      return;
+    }
     if (handle < 0) {
       if (folder && groupBox().contains(start.toPoint()) &&
           !e->modifiers().testFlag(Qt::AltModifier)) {
+        initial = angle = 0;
         if (!page().fixed(folder))
           original = groupBox();
         return;
@@ -314,12 +557,32 @@ public:
       initial = angle = page().layer(key()).angle;
     }
   }
-  void mouseDoubleClickEvent(QMouseEvent *) override {
+  void mouseDoubleClickEvent(QMouseEvent *e) override {
+    if (typing) {
+      auto c = input->textCursor();
+      c.select(QTextCursor::WordUnderCursor);
+      input->setTextCursor(c);
+      selecting = false;
+      return;
+    }
+    int id = hit(e->position());
+    if (id < 0 && page().elements[-id - 1].type < 3 && !page().fixed(id)) {
+      select(id);
+      if (pick)
+        pick(selected, false);
+      beginText(e->position());
+      return;
+    }
     cancel();
     if (key())
       inspect();
   }
   void mouseMoveEvent(QMouseEvent *e) override {
+    if (typing) {
+      if (selecting)
+        placeCaret(e->position(), true);
+      return;
+    }
     if (panning) {
       pan += e->position() - lastPan;
       lastPan = e->position();
@@ -372,6 +635,24 @@ public:
           initial + QLineF(c, start).angle() - QLineF(c, pos).angle(), 360.);
       if (e->modifiers() & Qt::ShiftModifier)
         angle = 15 * qRound(angle / 15);
+    } else if (folder && handle >= 0) {
+      // Project the pointer onto the diagonal from the stationary corner.
+      auto points = grips(original, 0);
+      auto anchor = view.inverted().map(points[(handle + 4) % 8]);
+      auto diagonal = view.inverted().map(points[handle]) - anchor;
+      double ratio = QPointF::dotProduct(pos - anchor, diagonal) /
+                     QPointF::dotProduct(diagonal, diagonal);
+      double limit = qMin(double(paper().width()) / r.width(),
+                          double(paper().height()) / r.height());
+      int w = qBound(1, qRound(r.width() * qBound(0., ratio, limit)),
+                     paper().width());
+      int h = qMax(1, qRound(r.height() * w / r.width()));
+      ghost =
+          QRect(anchor.toPoint() - QPoint(handle == 0 || handle == 6 ? w : 0,
+                                          handle <= 2 ? h : 0),
+                QSize(w, h));
+      update();
+      return;
     } else if (handle >= 0) {
       auto local = rotation(original, -initial).map(pos);
       double min = 8 / view.m11();
@@ -415,6 +696,11 @@ public:
       }
     }
     ghost = r.toRect();
+    if (folder && (handle == 8 || ghost.width() > paper().width() ||
+                   ghost.height() > paper().height())) {
+      update();
+      return;
+    }
     ghost.setSize(
         ghost.size().boundedTo(paper().size()).expandedTo(QSize(1, 1)));
     ghost.moveLeft(qBound(0, ghost.left(), paper().width() - ghost.width()));
@@ -422,12 +708,16 @@ public:
     update();
   }
   void mouseReleaseEvent(QMouseEvent *) override {
+    if (typing) {
+      selecting = false;
+      return;
+    }
     if (panning) {
       panning = false;
       setCursor(hand ? Qt::OpenHandCursor : Qt::ArrowCursor);
       return;
     }
-    auto delta = ghost.topLeft() - original.topLeft();
+
     auto r = ghost;
     auto g = line;
     int idx = guide;
@@ -436,7 +726,7 @@ public:
     if (was && g.length() >= 1)
       guideChange(idx, g);
     else if (folder && r.isValid())
-      moveGroup(folder, delta);
+      moveGroup(folder, r, angle);
     else if (r.isValid())
       moveItem(r, angle);
   }
@@ -453,7 +743,7 @@ public:
       QWidget::keyPressEvent(e);
   }
   void dragEnterEvent(QDragEnterEvent *e) override {
-    if (qobject_cast<QListWidget *>(e->source()))
+    if (!typing && qobject_cast<QListWidget *>(e->source()))
       e->acceptProposedAction();
   }
   void dropEvent(QDropEvent *e) override {

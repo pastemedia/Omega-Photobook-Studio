@@ -1,18 +1,18 @@
-# Omega Photobook Studio · 0.6 layered editing preview
+# Omega Photobook Studio · 0.7 canvas editing preview
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.6.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.7.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.6 opens project versions 1–5 and writes schema 5. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.7 opens project versions 1–5 and writes schema 5. Use Save As to keep an original for older versions.
 
 ## Layered editing
 
 - **Folders.** Ctrl-click sibling rows and choose Group (Ctrl+Shift+G). Group an existing folder to nest it, up to 16 levels. Double-click folders to collapse or expand. Use Move to for another folder or the top level. Ungroup (Ctrl+Shift+U) keeps the contents. Drag rows within a folder to reorder. Lock and visibility apply to descendants. Delete only removes empty folders.
-- **Move a composition.** Select a folder and drag inside its dashed outline. All members move together, including hidden ones. Unlock pinned or locked members first. Template title slots have fixed positions. Select individual artwork for resizing, rotation and duplication. Wedding auto-design skips grouped spreads.
-- **Inline type.** Double-click a text box. Select words and use bold, italic, underline, color or point size. Clear restores the box style. The preview shows the final combination of inline and whole-box styles. Pasted text inherits local styling.
+- **Transform a folder.** Select its row, then drag inside the dashed outline to move, a corner to resize proportionally, or the amber handle to rotate. Shift snaps turns to 15°. Ctrl+E accepts an exact percentage and relative rotation around the center. Esc cancels a drag. Each completed transform is one undo step. All descendants move together, including hidden layers. Unlock or unpin members and move fixed template title slots outside the group first. Text and line sizes round to whole points. Keep frames inside the spread and preflight rotated edges before printing.
+- **Edit text in place.** Double-click an unlocked text box on the canvas to position the caret, or select the layer and press F2 to replace all its text. Drag to select words. Use Ctrl+B, Ctrl+I or Ctrl+U. Press Enter for another line, Ctrl+Enter or Done to apply, and Esc to discard. Overflow means the text exceeds its printed frame. Use Ctrl+E after editing to adjust typography, individual colors or point sizes. Double-click a layer row to open its properties.
 - **Navigation.** Use the wheel to zoom around the pointer from 25% to 800% of fit. Hold Space and drag on the canvas, or drag with the middle mouse button. Ctrl++ and Ctrl+- zoom at the center. Fit (Ctrl+0) recenters. Navigation stays local to the editor.
 
 ## Precision editing

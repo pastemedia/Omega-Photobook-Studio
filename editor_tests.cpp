@@ -217,6 +217,83 @@ int main(int argc, char **argv) {
       rejected = true;
     }
     require(rejected, "Folder cycle accepted");
+    Book transformed;
+    auto &card = transformed.sheets[1];
+    card.folders[root] = {"Composition", 3};
+    card.folders[root + 1] = {"Text", 4, false, false, 0, root};
+    card.elements.append(
+        Element{3, {90000, 50000, 180000, 100000}, "", QColor("#ffebcf")});
+    card.elements.append(Element{
+        0, {120000, 75000, 120000, 50000}, "In bloom", QColor("#6a2544"), 56});
+    card.layer(-1).parent = root;
+    card.layer(-2).parent = root + 1;
+    card.elements[1].font.align = 1;
+    card.elements[1].font.vertical = 1;
+    QTextCharFormat fmt;
+    fmt.setFontPointSize(48);
+    fmt.setForeground(QColor("#bb432f"));
+    card.elements[1].runs.append({3, 5, fmt});
+    canvas.book = &transformed;
+    canvas.select(root);
+    canvas.moveGroup = [&](int id, QRect target, double degrees) {
+      card = transformFolder(card, id, target, degrees, canvas.paper());
+    };
+    auto box = canvas.groupBox();
+    auto corners = canvas.grips(box, 0);
+    drag(corners[4], corners[0] + (corners[4] - corners[0]) * .75);
+    require(card.bounds(-1) == QRect(90000, 50000, 135000, 75000) &&
+                card.elements[1].points == 42 &&
+                card.elements[1].runs.first().format.fontPointSize() == 36,
+            "Group resize");
+    corners = canvas.grips(canvas.groupBox(), 0);
+    auto center = (corners[0] + corners[4]) / 2;
+    drag(corners[8], center + QPointF(50, -85), Qt::ShiftModifier);
+    require(card.layer(-1).angle == 30 && card.layer(-2).angle == 30,
+            "Group rotation");
+    card.layer(root + 1).locked = true;
+    bool blocked = false;
+    try {
+      transformFolder(card, root, canvas.groupBox(), 15, canvas.paper());
+    } catch (const std::exception &) {
+      blocked = true;
+    }
+    require(blocked, "Locked group member");
+    canvas.select(-2);
+    canvas.beginText();
+    require(!canvas.typing, "Locked text");
+    card.layer(root + 1).locked = false;
+    canvas.saveText = [&](int key, const Element &e) {
+      card.elements[-1 - key] = e;
+    };
+    QMouseEvent dbl(QEvent::MouseButtonDblClick, center, center, Qt::LeftButton,
+                    Qt::LeftButton, Qt::NoModifier);
+    canvas.mouseDoubleClickEvent(&dbl);
+    require(canvas.typing && canvas.input->textCursor().position() > 0,
+            "Rotated caret");
+    canvas.input->selectAll();
+    canvas.input->insertPlainText("Discard");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(canvas.input, &escape);
+    require(!canvas.typing && card.elements[1].text == "In bloom",
+            "Cancel direct edit");
+    canvas.beginText();
+    auto cursor = canvas.input->textCursor();
+    cursor.clearSelection();
+    cursor.movePosition(QTextCursor::End);
+    canvas.input->setTextCursor(cursor);
+    canvas.formatText(Qt::Key_I);
+    canvas.input->insertPlainText("!");
+    canvas.grab().save("canvas-type.png");
+    QKeyEvent apply(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier);
+    QApplication::sendEvent(canvas.input, &apply);
+    transformed.save("composition.ophoto");
+    auto saved = Book::open("composition.ophoto");
+    auto &label = saved.sheets[1].elements[1];
+    require(!canvas.typing && label.text == "In bloom!" &&
+                label.layer.angle == 30 &&
+                label.runs.last().format.fontItalic(),
+            "On-canvas save");
+    saved.proof("composition.pdf", true);
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();

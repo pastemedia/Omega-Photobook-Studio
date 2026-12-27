@@ -304,18 +304,6 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
   QComboBox type, mode;
   QTextEdit text;
   text.setAcceptRichText(false);
-  auto formats = [&] {
-    QList<QTextLayout::FormatRange> runs;
-    for (auto block = text.document()->begin(); block.isValid();
-         block = block.next())
-      for (auto it = block.begin(); !it.atEnd(); ++it) {
-        auto frag = it.fragment();
-        auto fmt = frag.charFormat();
-        if (fmt.propertyCount())
-          runs.append({frag.position(), frag.length(), fmt});
-      }
-    return runs;
-  };
   QSpinBox points;
   QPushButton color;
   type.addItems({"Heading", "Subheading", "Paragraph", "Rectangle", "Ellipse",
@@ -323,14 +311,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
   type.setCurrentIndex(e.type);
   if (object) {
     form.addRow("Element", &type);
-    text.setPlainText(e.text);
-    for (auto &r : e.runs) {
-      QTextCursor cur(text.document());
-      cur.setPosition(r.start);
-      cur.setPosition(r.start + r.length, QTextCursor::KeepAnchor);
-      cur.setCharFormat(r.format);
-    }
-    text.document()->clearUndoRedoStacks();
+    loadText(text, e);
     auto bar = new QWidget;
     auto tools = new QHBoxLayout(bar);
     tools->setContentsMargins(0, 0, 0, 0);
@@ -493,7 +474,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
                 italic.isChecked(),
                 underline.isChecked()};
       Element copy = e;
-      copy.runs = formats();
+      copy.runs = inlineFormats(text);
       copy.text = text.toPlainText();
       copy.points = points.value();
       copy.rect = {0, 0, qMax(1, qRound(fields[2]->value() * factor(b.unit))),
@@ -559,7 +540,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
       e.layer.angle = angle.value();
       e.type = type.currentIndex();
       e.points = points.value();
-      e.runs = formats();
+      e.runs = inlineFormats(text);
       e.text = text.toPlainText();
       if (e.type < 3 && e.text.trimmed().isEmpty()) {
         QMessageBox::warning(&d, "Empty text", "Enter text first.");
@@ -578,4 +559,27 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
     return true;
   }
   return false;
+}
+
+QList<QTextLayout::FormatRange> inlineFormats(const QTextEdit &text) {
+  QList<QTextLayout::FormatRange> runs;
+  for (auto block = text.document()->begin(); block.isValid();
+       block = block.next())
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+      auto frag = it.fragment();
+      auto fmt = frag.charFormat();
+      if (fmt.propertyCount())
+        runs.append({frag.position(), frag.length(), fmt});
+    }
+  return runs;
+}
+void loadText(QTextEdit &text, const Element &e) {
+  text.setPlainText(e.text);
+  for (auto &r : e.runs) {
+    QTextCursor cur(text.document());
+    cur.setPosition(r.start);
+    cur.setPosition(r.start + r.length, QTextCursor::KeepAnchor);
+    cur.setCharFormat(r.format);
+  }
+  text.document()->clearUndoRedoStacks();
 }

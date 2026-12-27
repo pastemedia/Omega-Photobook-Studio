@@ -79,7 +79,7 @@ QTransform rotation(QRect r, double angle) {
   return t;
 }
 // Shape in a fixed reference em to keep line breaks independent of device DPI.
-bool drawType(QPainter *p, const Element &e) {
+bool drawType(QPainter *p, const Element &e, TextInteraction *editing) {
   auto &a = e.font;
   QFont f(a.family.isEmpty() ? (e.type == 0 ? "Georgia" : "Segoe UI")
                              : a.family);
@@ -119,17 +119,106 @@ bool drawType(QPainter *p, const Element &e) {
     l.setPosition({0, y});
     total = y + l.height();
     y += l.height() * a.leading / 100.;
-    if (y > h + 256)
+    if (!editing && y > h + 256)
       break;
   }
   text.endLayout();
+  QPointF origin(0, qMax(0., h - total) * a.vertical / 2);
+  if (editing && editing->hit) {
+    auto point = (*editing->hit - QPointF(e.rect.topLeft())) / k - origin;
+    for (int i = 0; i < text.lineCount(); ++i) {
+      auto line = text.lineAt(i);
+      if (i + 1 == text.lineCount() || point.y() < text.lineAt(i + 1).y()) {
+        editing->cursor = line.xToCursor(point.x());
+        break;
+      }
+    }
+  }
   if (p) {
     p->save();
     p->translate(e.rect.topLeft());
     p->scale(k, k);
     p->setPen(e.color);
-    text.draw(p, QPointF(0, qMax(0., h - total) * a.vertical / 2));
+    QList<QTextLayout::FormatRange> selection;
+    if (editing && editing->anchor != editing->cursor) {
+      QTextCharFormat highlight;
+      highlight.setBackground(QColor("#17685b"));
+      highlight.setForeground(Qt::white);
+      selection.append({qMin(editing->anchor, editing->cursor),
+                        qAbs(editing->anchor - editing->cursor), highlight});
+    }
+    text.draw(p, origin, selection);
+    if (editing && selection.isEmpty()) {
+      p->setPen(QColor("#14998b"));
+      text.drawCursor(p, origin, editing->cursor,
+                      qMax(1, qRound(1.6 / std::hypot(p->transform().m11(),
+                                                      p->transform().m12()))));
+    }
     p->restore();
   }
   return total <= h;
+}
+
+QRect folderBounds(const Spread &s, int folder) {
+  QRectF box;
+  for (int id : s.stack()) {
+    if (!id || !s.ancestors(s.layer(id)).contains(folder))
+      continue;
+    auto r = s.bounds(id);
+    box |= rotation(r, s.layer(id).angle).mapRect(QRectF(r));
+  }
+  return box.toAlignedRect();
+}
+
+// Apply a similarity transform once to each descendant, retaining editable
+// frame crops, local orientation, rich text and the existing folder tree.
+Spread transformFolder(const Spread &s, int folder, QRect target,
+                       double degrees, QRect paper) {
+  require(s.folders.contains(folder) && !s.fixed(folder),
+          "Unlock this folder first.");
+  auto src = folderBounds(s, folder);
+  require(src.isValid() && target.isValid(), "Choose a folder with artwork.");
+  double scale = double(target.width()) / src.width();
+  require(qAbs(target.height() - src.height() * scale) <= 1.5,
+          "Resize the folder proportionally.");
+  QTransform t;
+  auto center = QRectF(target).center(), pivot = QRectF(src).center();
+  t.translate(center.x(), center.y());
+  t.rotate(degrees);
+  t.scale(scale, scale);
+  t.translate(-pivot.x(), -pivot.y());
+  Spread result = s;
+  for (int id : s.stack()) {
+    if (!s.ancestors(s.layer(id)).contains(folder))
+      continue;
+    require(id != 0, "Move the fixed template title out of the folder first.");
+    require(!s.fixed(id), "Unlock or unpin all folder members first.");
+    auto r = s.bounds(id);
+    auto size = QSizeF(r.size()) * scale;
+    QRectF moved(QPointF(), size);
+    moved.moveCenter(t.map(QRectF(r).center()));
+    QRect box = moved.toRect();
+    require(box.isValid() && paper.contains(box),
+            "Keep every frame on the spread.");
+    result.layer(id).angle = std::remainder(s.layer(id).angle + degrees, 360.);
+    if (id > 0)
+      result.frames[id - 1].rect = box;
+    else {
+      auto &e = result.elements[-1 - id];
+      e.rect = box;
+      if (e.type < 3 || e.type == 7) {
+        e.points = qRound(e.points * scale);
+        require(e.points >= 1 && e.points <= 500,
+                "Keep text and line sizes between 1 and 500 pt.");
+        for (auto &run : e.runs)
+          if (run.format.fontPointSize() > 0) {
+            double pt = run.format.fontPointSize() * scale;
+            require(pt >= 1 && pt <= 500,
+                    "Keep inline sizes between 1 and 500 pt.");
+            run.format.setFontPointSize(pt);
+          }
+      }
+    }
+  }
+  return result;
 }

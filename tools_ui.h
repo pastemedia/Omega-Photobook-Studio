@@ -8,3 +8,6 @@ bool setupPage(QWidget *, Book &, bool);
 bool layoutPicker(QWidget *, Book &, int, QStringList);
 bool properties(QWidget *, Book &, int, int, int, int);
 QPixmap thumbnail(const Book &, int, QSize);
+class QTextEdit;
+QList<QTextLayout::FormatRange> inlineFormats(const QTextEdit &);
+void loadText(QTextEdit &, const Element &);

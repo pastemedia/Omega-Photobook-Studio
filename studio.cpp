@@ -116,7 +116,6 @@ class Studio : public QMainWindow {
       reveal |= collapsed[sheet().id].remove(id);
     if (reveal)
       rebuildLayers();
-    QSignalBlocker guard(layers);
     for (int n = 0; n < layers->count(); n++)
       if (rowKey(n) == k) {
         layers->setCurrentRow(n, QItemSelectionModel::ClearAndSelect);
@@ -418,8 +417,8 @@ class Studio : public QMainWindow {
               layers->setCurrentItem(item);
               QMenu m;
               auto prop = m.addAction("Properties…");
-              prop->setEnabled(item->data(Qt::UserRole).toInt() <
-                               Spread::folderBase);
+              if (item->data(Qt::UserRole).toInt() >= Spread::folderBase)
+                prop->setText("Transform group…");
               m.addSeparator();
               QMap<QAction *, QString> commands;
               for (QString name : {"Visible", "Lock", "Rename", "Copy", "Front",
@@ -615,6 +614,11 @@ class Studio : public QMainWindow {
   }
   void closeEvent(QCloseEvent *e) override {
     e->ignore();
+    if (canvas->typing) {
+      canvas->finishText(true);
+      if (canvas->typing)
+        return;
+    }
     run([&] {
       if (leave())
         e->accept();
@@ -725,9 +729,21 @@ public:
     layerAction("Ungroup");
     require(sheet().ancestors(sheet().layer(-1)).size() == 1, "Ungroup");
     auto before = sheet().bounds(-1);
-    canvas->moveGroup(canvas->folder, {100, 200});
+    canvas->moveGroup(canvas->folder, canvas->groupBox().translated(100, 200),
+                      0);
     require(sheet().bounds(-1) == before.translated(100, 200),
             "Folder translation");
+    focusLayer(-3);
+    canvas->beginText();
+    require(canvas->typing, "Canvas editor did not open");
+    canvas->input->insertPlainText("On canvas");
+    canvas->finishText(true);
+    require(sheet().elements[2].text == "On canvas" &&
+                past.last().sheets[canvas->sheet].elements[2].text ==
+                    "Type study",
+            "Text history");
+    b = past.takeLast();
+    refresh();
     dirty = false;
     focusLayer(-1);
   }
@@ -833,6 +849,15 @@ public:
     help->setMinimumWidth(0);
     help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     nav->addWidget(help, 1);
+    connect(layers, &QListWidget::currentRowChanged, this, [this, help](int n) {
+      int k = n < 0 ? 0 : rowKey(n);
+      help->setText(
+          k >= Spread::folderBase ? "Corners resize   •   Amber rotates   •   "
+                                    "Ctrl+E for precise values"
+          : k < 0 && sheet().elements[-1 - k].type < 3
+              ? "Double-click or F2 to type   •   Ctrl+E for typography"
+              : "Wheel to zoom   •   Space + drag to pan");
+    });
     auto level = new QLabel("100%");
     level->setAlignment(Qt::AlignCenter);
     level->setFixedWidth(52);
@@ -1261,8 +1286,63 @@ public:
         },
         "Ctrl+L");
     auto inspect = [this](int insert) {
-      require(insert >= 0 || !canvas->folder,
-              "Choose an individual layer to edit its properties.");
+      if (insert < 0 && canvas->folder) {
+        int folder = canvas->folder;
+        auto source = canvas->groupBox();
+        require(source.isValid() && !sheet().fixed(folder),
+                "Select a visible, unlocked folder with artwork.");
+        QDialog dialog(this);
+        dialog.setWindowTitle("Transform group");
+        QFormLayout form(&dialog);
+        QDoubleSpinBox scale, turn;
+        scale.setRange(1, 1000);
+        scale.setValue(100);
+        scale.setSuffix(" %");
+        turn.setRange(-360, 360);
+        turn.setSuffix("°");
+        turn.setSingleStep(15);
+        form.addRow("Scale proportionally", &scale);
+        form.addRow("Rotate clockwise by", &turn);
+        QLabel dimensions;
+        form.addRow(&dimensions);
+        QDialogButtonBox buttons(QDialogButtonBox::Ok |
+                                 QDialogButtonBox::Cancel);
+        buttons.button(QDialogButtonBox::Ok)->setText("Apply");
+        form.addRow(&buttons);
+        connect(&buttons, &QDialogButtonBox::accepted, &dialog,
+                &QDialog::accept);
+        connect(&buttons, &QDialogButtonBox::rejected, &dialog,
+                &QDialog::reject);
+        QRect target;
+        auto preview = [&] {
+          int width = qMax(1, qRound(source.width() * scale.value() / 100.));
+          target = QRect(0, 0, width,
+                         qMax(1, qRound(double(width) * source.height() /
+                                        source.width())));
+          target.moveCenter(source.center());
+          auto ok = buttons.button(QDialogButtonBox::Ok);
+          try {
+            auto result = transformFolder(sheet(), folder, target, turn.value(),
+                                          canvas->paper());
+            auto bounds = folderBounds(result, folder);
+            dimensions.setText(
+                QString("Centered   •   %1 × %2 %3")
+                    .arg(bounds.width() / factor(b.unit), 0, 'f', 2)
+                    .arg(bounds.height() / factor(b.unit), 0, 'f', 2)
+                    .arg(units[b.unit]));
+            ok->setEnabled(true);
+          } catch (const std::exception &e) {
+            dimensions.setText(QString::fromUtf8(e.what()));
+            ok->setEnabled(false);
+          }
+        };
+        for (auto field : {&scale, &turn})
+          connect(field, &QDoubleSpinBox::valueChanged, &dialog, preview);
+        preview();
+        if (dialog.exec() == QDialog::Accepted)
+          canvas->moveGroup(folder, target, turn.value());
+        return;
+      }
       Book next = b;
       if (properties(this, next, canvas->sheet, canvas->selected,
                      canvas->element, insert)) {
@@ -1283,24 +1363,44 @@ public:
     tool("Text", "T", [inspect] { inspect(0); });
     tool("Shapes", "◯", [inspect] { inspect(3); });
     tool("Properties / opacity", "◐", [inspect] { inspect(-1); }, "Ctrl+E");
-    canvas->inspect = [this, inspect] { run([&] { inspect(-1); }); };
-    canvas->moveGroup = [this](int folder, QPoint delta) {
+    action(
+        design, "Edit text on canvas",
+        [this] {
+          canvas->beginText();
+          require(canvas->typing,
+                  "Select an unlocked, visible text box first.");
+        },
+        "F2");
+    canvas->textMode = [this, left, right, bar, tools, help](bool active) {
+      left->setEnabled(!active);
+      right->setEnabled(!active);
+      menuBar()->setEnabled(!active);
+      bar->setEnabled(!active);
+      tools->setEnabled(!active);
+      help->setText(active ? "Ctrl+Enter to apply   •   Esc to cancel"
+                           : "Wheel to zoom   •   Space + drag to pan");
+      if (active)
+        statusBar()->showMessage("Editing text    •    Ctrl+B bold    •    "
+                                 "Ctrl+I italic    •    Ctrl+U underline");
+      else
+        statusBar()->clearMessage();
+    };
+    canvas->saveText = [this](int id, const Element &draft) {
       run([&] {
         edit([&] {
-          auto &s = sheet();
-          for (int id : s.stack()) {
-            if (!s.ancestors(s.layer(id)).contains(folder))
-              continue;
-            require(
-                id != 0,
-                "Ungroup the fixed template title before moving this folder.");
-            require(!s.fixed(id),
-                    "Unlock all members before moving this folder.");
-            if (id > 0)
-              s.frames[id - 1].rect.translate(delta);
-            else
-              s.elements[-id - 1].rect.translate(delta);
-          }
+          require(id < 0 && !sheet().fixed(id),
+                  "Unlock this text layer first.");
+          sheet().elements[-1 - id] = draft;
+        });
+        focusLayer(id);
+      });
+    };
+    canvas->inspect = [this, inspect] { run([&] { inspect(-1); }); };
+    canvas->moveGroup = [this](int folder, QRect target, double angle) {
+      run([&] {
+        edit([&] {
+          sheet() =
+              transformFolder(sheet(), folder, target, angle, canvas->paper());
         });
         focusLayer(folder);
       });
