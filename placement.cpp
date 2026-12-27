@@ -133,15 +133,74 @@ QList<int> placePhotos(Book &b, int index, int target, QPoint point,
   return ids;
 }
 
+static void exchangeContents(Frame &a, Frame &b) {
+  std::swap(a.asset, b.asset);
+  std::swap(a.caption, b.caption);
+  std::swap(a.x, b.x);
+  std::swap(a.y, b.y);
+  std::swap(a.zoom, b.zoom);
+}
+
 void swapFramePhotos(Spread &s, int first, int second) {
   require(first != second && first > 0 && second > 0 &&
               first <= s.frames.size() && second <= s.frames.size() &&
               editable(s, first - 1) && editable(s, second - 1),
           "Choose two visible, unlocked and unpinned photo frames.");
   auto &a = s.frames[first - 1], &b = s.frames[second - 1];
-  std::swap(a.asset, b.asset);
-  std::swap(a.caption, b.caption);
-  std::swap(a.x, b.x);
-  std::swap(a.y, b.y);
-  std::swap(a.zoom, b.zoom);
+  exchangeContents(a, b);
+}
+static void importOriginal(Book &target, const Book &source,
+                           const QString &key) {
+  if (target.assets.contains(key))
+    return;
+  const auto &asset = source.assets.constFind(key).value();
+  require(target.add(asset.name, asset.bytes) == key,
+          "Photo data does not match this album.");
+  target.assets[key] = asset;
+}
+
+void swapAcross(Book &one, int first, int frame, Book &two, int second,
+                int other) {
+  auto eligible = [](const Book &book, int index, int id) {
+    if (index < 0 || index >= book.sheets.size())
+      return false;
+    const auto &s = book.sheets.at(index);
+    return id > 0 && id <= s.frames.size() && editable(s, id - 1);
+  };
+  require(eligible(one, first, frame) && eligible(two, second, other),
+          "Choose visible, unlocked and unpinned frames.");
+  if (&one == &two) {
+    if (first == second)
+      swapFramePhotos(one.sheets[first], frame, other);
+    else
+      exchangeContents(one.sheets[first].frames[frame - 1],
+                       one.sheets[second].frames[other - 1]);
+    return;
+  }
+  // Stage both imports so a failed decode or capacity check changes neither
+  // tab.
+  Book left = one, right = two;
+  auto &a = left.sheets[first].frames[frame - 1],
+       &b = right.sheets[second].frames[other - 1];
+  importOriginal(left, two, b.asset);
+  importOriginal(right, one, a.asset);
+  exchangeContents(a, b);
+  left.check();
+  right.check();
+  one = std::move(left);
+  two = std::move(right);
+}
+
+bool canMoveSpread(const Book &b, int from, int to) {
+  if (from == to || qMin(from, to) < 1 || qMax(from, to) >= b.sheets.size() - 1)
+    return false;
+  for (int i = qMin(from, to); i <= qMax(from, to); ++i)
+    if (b.sheets.at(i).locked)
+      return false;
+  return true;
+}
+void moveSpread(Book &b, int from, int to) {
+  require(canMoveSpread(b, from, to),
+          "Covers and locked spreads stay in place.");
+  b.sheets.move(from, to);
 }

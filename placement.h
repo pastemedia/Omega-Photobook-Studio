@@ -14,3 +14,6 @@ void applyFill(Book &, const FillPlan &);
 QList<int> placePhotos(Book &, int sheet, int target, QPoint point,
                        QStringList keys);
 void swapFramePhotos(Spread &, int, int);
+void swapAcross(Book &, int, int, Book &, int, int);
+bool canMoveSpread(const Book &, int, int);
+void moveSpread(Book &, int, int);

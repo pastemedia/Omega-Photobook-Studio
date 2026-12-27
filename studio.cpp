@@ -85,12 +85,17 @@ static QIcon commandIcon(const QString &name) {
   return QIcon(icon);
 }
 #include "canvas.h"
+#include "spread_list.h"
 #include "workspace.h"
+struct History : Book {
+  QString link;
+  History(const Book &b, QString pair = {}) : Book(b), link(pair) {}
+};
 struct Document {
   Book b;
   QString file, recovery, name, filter;
   bool dirty = false, needsRecovery = false;
-  QList<Book> past, future;
+  QList<History> past, future;
   QMap<QString, QSet<int>> collapsed;
   int view = 1;
   double scale = 1;
@@ -125,7 +130,8 @@ class Studio : public QMainWindow, private Document {
   }
 
   Canvas *canvas = new Canvas;
-  QListWidget *photos = new QListWidget, *pages = new QListWidget;
+  QListWidget *photos = new QListWidget;
+  SpreadList *pages = new SpreadList;
   QLabel *info = new QLabel;
   QLineEdit *search = new QLineEdit;
   Spread &sheet() { return b.sheets[canvas->sheet]; }
@@ -607,8 +613,149 @@ class Studio : public QMainWindow, private Document {
       });
     });
   }
-  void refresh() {
+  struct SwapSource {
+    QString tab, spread, frame, photo;
+  };
+  std::optional<SwapSource> pending;
+  QWidget *swapNotice = new QWidget;
+  QLabel *swapName = new QLabel;
+  QLabel *swapImage = new QLabel;
+  void markTab(int i) {
+    auto &doc = docs[i];
+    doc.dirty = doc.needsRecovery = true;
+    QString name =
+        doc.file.isEmpty() ? doc.name : QFileInfo(doc.file).fileName();
+    tabs->setTabText(i, "●  " + name.replace("&", "&&"));
+  }
+  void historyStep(bool redo) {
+    auto &stack = redo ? future : past;
+    if (stack.empty())
+      return;
+    QString link = stack.last().link;
+    int partner = -1;
+    if (!link.isEmpty()) {
+      for (int i = 0; i < docs.size(); ++i) {
+        if (i == current)
+          continue;
+        auto &other = redo ? docs.at(i).future : docs.at(i).past;
+        for (int j = 0; j < other.size(); ++j)
+          if (other.at(j).link == link) {
+            require(j == other.size() - 1,
+                    QString("%1 the more recent history in %2 first to keep "
+                            "the swap linked.")
+                        .arg(redo ? "Redo" : "Undo", tabs->tabText(i)));
+            partner = i;
+          }
+      }
+    }
+    auto apply = [&](Document &d, int &index) {
+      auto &take = redo ? d.future : d.past;
+      auto &give = redo ? d.past : d.future;
+      QString id = d.b.sheets.at(index).id;
+      give.append(History(d.b, link));
+      d.b = take.takeLast();
+      index = qMin(index, int(d.b.sheets.size() - 1));
+      for (int j = 0; j < d.b.sheets.size(); ++j)
+        if (d.b.sheets.at(j).id == id) {
+          index = j;
+          break;
+        }
+      d.dirty = d.needsRecovery = true;
+      d.selection.clear();
+    };
     if (canvas->swapping)
+      canvas->setSwap(false);
+    if (partner >= 0) {
+      apply(docs[partner], docs[partner].view);
+      markTab(partner);
+    }
+    apply(*this, canvas->sheet);
+    refresh();
+    if (partner >= 0)
+      statusBar()->showMessage(redo ? "Swap restored in both albums"
+                                    : "Swap undone in both albums",
+                               5000);
+    else if (!link.isEmpty())
+      statusBar()->showMessage(
+          "Linked history unavailable. Only this album changed.", 6000);
+  }
+  void reorderSpread(int from, int to) {
+    edit(
+        [&] {
+          moveSpread(b, from, to);
+          canvas->sheet = to;
+        },
+        true);
+    statusBar()->showMessage(
+        QString("Moved to pages %1 – %2   •   Ctrl+Z to undo")
+            .arg(2 * to)
+            .arg(2 * to + 1),
+        4500);
+  }
+  void pickSwap(int id) {
+    if (!pending) {
+      const auto &f = sheet().frames.at(id - 1);
+      const auto &a = b.assets.constFind(f.asset).value();
+      pending = SwapSource{recovery, sheet().id, f.id, f.asset};
+      swapImage->setPixmap(QPixmap::fromImage(a.proxy.scaled(
+          54, 38, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+      swapName->setText(QString("Swap %1 from %2   •   Choose another frame on "
+                                "any spread or album tab")
+                            .arg(a.name, label()));
+      swapNotice->show();
+      canvas->selectIds({id});
+      canvas->setFocus();
+      return;
+    }
+    auto origin = *pending;
+    canvas->setSwap(false);
+    int tab = current;
+    if (recovery != origin.tab) {
+      tab = -1;
+      for (int i = 0; i < docs.size(); ++i)
+        if (i != current && docs.at(i).recovery == origin.tab)
+          tab = i;
+    }
+    require(tab >= 0, "The source album is closed.");
+    auto &src = tab == current ? static_cast<Document &>(*this) : docs[tab];
+    int index = -1, first = -1;
+    for (int i = 0; i < src.b.sheets.size(); ++i) {
+      auto &s = src.b.sheets.at(i);
+      if (s.id != origin.spread)
+        continue;
+      index = i;
+      for (int j = 0; j < s.frames.size(); ++j)
+        if (s.frames.at(j).id == origin.frame &&
+            s.frames.at(j).asset == origin.photo)
+          first = j + 1;
+      break;
+    }
+    require(first > 0, "The selected photo changed. Start a new swap.");
+    if (tab == current && index == canvas->sheet && first == id)
+      return;
+    if (tab == current) {
+      edit([&] { swapAcross(b, index, first, b, canvas->sheet, id); });
+    } else {
+      Book updated = src.b;
+      edit([&] { swapAcross(updated, index, first, b, canvas->sheet, id); });
+      QString link = uid();
+      past.last().link = link;
+      src.past.append(History(src.b, link));
+      if (src.past.size() > 25)
+        src.past.removeFirst();
+      src.future.clear();
+      src.b = std::move(updated);
+      markTab(tab);
+    }
+    canvas->selectIds({id});
+    statusBar()->showMessage(tab == current
+                                 ? "Photos swapped   •   Ctrl+Z to undo"
+                                 : "Swapped across albums   •   Ctrl+Z undoes "
+                                   "both   •   Save both tabs",
+                             6500);
+  }
+  void refresh() {
+    if (canvas->swapping && !pending)
       canvas->setSwap(false);
     canvas->cancel();
     canvas->sheet = qBound(0, canvas->sheet, int(b.sheets.size() - 1));
@@ -636,6 +783,11 @@ class Studio : public QMainWindow, private Document {
                          : QString("Pages %1 – %2").arg(2 * i).arg(2 * i + 1);
       pages->addItem(name + (s.layout.isEmpty() ? QString() : "\n" + s.layout) +
                      (s.locked ? "   • Locked" : ""));
+      auto item = pages->item(i);
+      bool drag = i > 0 && i < b.sheets.size() - 1 && !s.locked;
+      item->setFlags(item->flags().setFlag(Qt::ItemIsDragEnabled, drag));
+      item->setToolTip(drag ? "Drag above or below another spread to reorder"
+                            : "Fixed position");
       pages->item(i)->setIcon(QIcon(thumbnail(b, i, {92, 54})));
     }
     pages->setCurrentRow(canvas->sheet);
@@ -682,6 +834,8 @@ class Studio : public QMainWindow, private Document {
   }
   void edit(std::function<void()> fn, bool anywhere = false) {
     require(anywhere || !sheet().locked, "Unlock this spread first");
+    if (canvas->swapping)
+      canvas->setSwap(false);
     Book before = b;
     int index = canvas->sheet;
     try {
@@ -985,6 +1139,8 @@ class Studio : public QMainWindow, private Document {
     if (!leave())
       return;
     QSignalBlocker block(tabs);
+    if (pending && pending->tab == recovery)
+      canvas->setSwap(false);
     tabs->removeTab(index);
     docs.removeAt(index);
     current = -1;
@@ -1074,9 +1230,11 @@ class Studio : public QMainWindow, private Document {
     if (!failed.empty())
       QMessageBox::warning(this, "Skipped images", failed.join("\n"));
   }
-  void showPreview() {
+  void showPreview(bool autoPlay = false) {
     canvas->setSwap(false);
-    Flipbook preview(this, b, canvas->sheet);
+    Flipbook preview(this, b, autoPlay ? 0 : canvas->sheet);
+    if (autoPlay)
+      preview.setPlaying(true);
     preview.setWindowState(Qt::WindowFullScreen);
     preview.exec();
     canvas->setFocus();
@@ -1297,6 +1455,42 @@ public:
       showPreview();
       require(full && canvas->sheet == 1 && past.size() == 2,
               "Return from preview");
+      auto original = current;
+      auto firstPhoto = sheet().frames[0].asset;
+      auto secondPhoto = sheet().frames[1].asset;
+      auto other = b;
+      other.sheets.insert(2, Spread{});
+      load(other, {}, "Other album");
+      int target = current;
+      switchTo(original);
+      canvas->setSwap(true);
+      canvas->swapClick(1);
+      switchTo(target);
+      require(canvas->swapping && pending, "Preserve swap across tabs");
+      canvas->swapClick(2);
+      require(sheet().frames[1].asset == firstPhoto &&
+                  docs[original].b.sheets[1].frames[0].asset == secondPhoto &&
+                  dirty && docs[original].dirty,
+              "Two album swap");
+      switchTo(original);
+      historyStep(false);
+      require(sheet().frames[0].asset == firstPhoto &&
+                  docs[target].b.sheets[1].frames[1].asset == secondPhoto,
+              "Paired undo");
+      switchTo(target);
+      historyStep(true);
+      require(sheet().frames[1].asset == firstPhoto &&
+                  docs[original].b.sheets[1].frames[0].asset == secondPhoto,
+              "Paired redo");
+      QString moved = sheet().id;
+      pages->reorder(1, 2);
+      require(canvas->sheet == 2 && sheet().id == moved, "Reorder selection");
+      historyStep(false);
+      require(canvas->sheet == 1 && sheet().id == moved, "Undo reorder");
+      dirty = false;
+      closeTab(current);
+      switchTo(original);
+
       dirty = false;
       closeTab(current);
       switchTo(source + 1);
@@ -1398,7 +1592,25 @@ public:
         "QPushButton{background:#1b5347;color:white;border-radius:5px;padding:"
         "7px 12px} QPushButton:hover{background:#337867}");
     row->addWidget(previewButton);
+    auto slideshow = new QPushButton("Slideshow   F5");
+    slideshow->setToolTip("Play from the front cover");
+    row->addWidget(slideshow);
     stack->addWidget(strip);
+    auto noticeLayout = new QHBoxLayout(swapNotice);
+    noticeLayout->setContentsMargins(12, 4, 12, 4);
+    swapNotice->setStyleSheet("background:#faebc8;color:#573911");
+    swapName->setTextFormat(Qt::PlainText);
+    swapName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    noticeLayout->addWidget(swapImage);
+    noticeLayout->addWidget(swapName, 1);
+    auto stopSwap = new QPushButton("Cancel swap   Esc");
+    noticeLayout->addWidget(stopSwap);
+    connect(stopSwap, &QPushButton::clicked, this,
+            [this] { canvas->setSwap(false); });
+    auto escapeSwap = new QShortcut(QKeySequence(Qt::Key_Escape), swapNotice);
+    connect(escapeSwap, &QShortcut::activated, stopSwap, &QPushButton::click);
+    stack->addWidget(swapNotice);
+    swapNotice->hide();
     stack->addWidget(split, 1);
     connect(tabs, &QTabBar::currentChanged, this,
             [this](int i) { switchTo(i); });
@@ -1537,8 +1749,8 @@ public:
     swapButton->setCheckable(true);
     swapButton->setStyleSheet(
         "QPushButton:checked{background:#225b4d;color:white}");
-    swapButton->setToolTip(
-        "Drag between two frames to exchange photos (Alt+Shift+drag)");
+    swapButton->setToolTip("Click two frames across tabs or spreads, or "
+                           "Alt+Shift-drag on this sheet");
     nav->addWidget(swapButton);
     auto toggle = [this, nav](QString name, QString key, QString hint,
                               bool *value) {
@@ -1601,7 +1813,13 @@ public:
     split->addWidget(viewport);
     auto right = new QWidget;
     auto filmstrip = new QVBoxLayout(right);
-    filmstrip->addWidget(new QLabel("<b>ALBUM PAGES</b>"));
+    filmstrip->addWidget(new QLabel("<b>ALBUM PAGES</b>　 Drag to reorder"));
+    pages->movable = [this](int a, int bIndex) {
+      return canMoveSpread(b, a, bIndex);
+    };
+    pages->reorder = [this](int a, int to) {
+      run([&] { reorderSpread(a, to); });
+    };
     filmstrip->addWidget(pages, 2);
     addLayers(filmstrip);
     split->addWidget(right);
@@ -1695,28 +1913,8 @@ public:
             &QAction::trigger);
     fileMenu->addSeparator();
     action(fileMenu, "Import photos", [&] { importPhotos(); }, "Ctrl+I", true);
-    action(
-        editMenu, "Undo",
-        [&] {
-          if (!past.empty()) {
-            future << b;
-            b = past.takeLast();
-            dirty = needsRecovery = true;
-            refresh();
-          }
-        },
-        "Ctrl+Z", true);
-    action(
-        editMenu, "Redo",
-        [&] {
-          if (!future.empty()) {
-            past << b;
-            b = future.takeLast();
-            dirty = needsRecovery = true;
-            refresh();
-          }
-        },
-        "Ctrl+Y");
+    action(editMenu, "Undo", [this] { historyStep(false); }, "Ctrl+Z", true);
+    action(editMenu, "Redo", [this] { historyStep(true); }, "Ctrl+Y");
     for (bool single : {true, false})
       action(
           album, single ? "Wedding templates" : "Auto design",
@@ -1781,17 +1979,8 @@ public:
             true);
     });
     for (int step : {-1, 1})
-      action(album, step < 0 ? "Move earlier" : "Move later", [&, step] {
-        edit([&] {
-          int i = canvas->sheet;
-          require(i > 0 && i < b.sheets.size() - 1 && i + step > 0 &&
-                      i + step < b.sheets.size() - 1 &&
-                      !b.sheets[i + step].locked,
-                  "Cannot move past cover or lock");
-          b.sheets.move(i, i + step);
-          canvas->sheet += step;
-        });
-      });
+      action(album, step < 0 ? "Move earlier" : "Move later",
+             [&, step] { reorderSpread(canvas->sheet, canvas->sheet + step); });
     action(album, "Remove spread", [&] {
       edit([&] {
         require(canvas->sheet > 0 && canvas->sheet < b.sheets.size() - 1 &&
@@ -1812,6 +2001,9 @@ public:
             edit([&] { sheet().title = text; });
         },
         "", true);
+    action(album, "Play slideshow", [this] { showPreview(true); }, "F5");
+    connect(slideshow, &QPushButton::clicked, album->actions().last(),
+            &QAction::trigger);
     action(album, "Full-screen preview", [this] { showPreview(); }, "F11");
     connect(previewButton, &QPushButton::clicked, album->actions().last(),
             &QAction::trigger);
@@ -2234,13 +2426,18 @@ public:
       else
         statusBar()->clearMessage();
     };
+    canvas->swapClick = [this](int id) { run([&] { pickSwap(id); }); };
     canvas->swapMode = [this, swapButton, help](bool active) {
       swapButton->setChecked(active);
+      if (!active) {
+        pending.reset();
+        swapNotice->hide();
+      }
       if (active) {
-        help->setText("Drag between photos   •   Esc to cancel");
-        statusBar()->showMessage(
-            "Swap photos   •   Drag a photo onto another frame. Crops and "
-            "captions move with the photos.");
+        help->setText("Click a photo or drag to swap");
+        statusBar()->showMessage("Click two photos across spreads or tabs, or "
+                                 "drag within a spread. Crops and "
+                                 "captions move with the photos.");
       } else {
         help->setText("Double-click to crop   •   Shift-click to add");
         statusBar()->clearMessage();

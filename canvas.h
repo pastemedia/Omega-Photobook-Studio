@@ -44,6 +44,7 @@ public:
   std::function<void(bool)> cropMode;
   std::function<void(int)> cropLevel;
   std::function<void(int, Frame)> commitCrop;
+  std::function<void(int)> swapClick;
   std::function<void(int, int)> swapPhotos;
   std::function<void(bool)> swapMode;
   bool swapping = false;
@@ -1207,6 +1208,12 @@ public:
     }
     if (swapping) {
       int from = swapFrom, to = hit(e->position(), true);
+      if (from && from == to && swapClick) {
+        swapFrom = 0;
+        swapClick(to);
+        update();
+        return;
+      }
       setSwap(false);
       if (from && to && to != from && !page().fixed(to) && swapPhotos)
         swapPhotos(from, to);

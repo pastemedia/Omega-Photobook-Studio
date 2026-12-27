@@ -1,6 +1,7 @@
 #include "canvas.h"
 #include "flipbook.h"
 #include "placement.h"
+#include "spread_list.h"
 #include "tools_ui.h"
 #include "workspace.h"
 #include <QtWidgets>
@@ -832,6 +833,73 @@ int main(int argc, char **argv) {
     photos.save("photo-edit.ophoto");
     require(Book::open("photo-edit.ophoto").sheets[1].frames[0].zoom == 2,
             "Crop round trip");
+    Book leftBook, rightBook;
+    leftBook.add("wide.png", bytes);
+    rightBook.add("tall.png", portraitBytes);
+    leftBook.sheets[1].frames << photos.sheets[1].frames[0];
+    rightBook.sheets[1].frames << photos.sheets[1].frames[1];
+    auto leftId = leftBook.sheets[1].frames[0].id;
+    auto wrong = leftBook;
+    wrong.assets[wide].bytes = "invalid";
+    bool failedImport = false;
+    try {
+      swapAcross(wrong, 1, 1, rightBook, 1, 1);
+    } catch (...) {
+      failedImport = true;
+    }
+    require(failedImport && wrong.order.size() == 1 &&
+                rightBook.order.size() == 1 &&
+                rightBook.sheets[1].frames[0].asset == tall,
+            "Atomic import");
+    swapAcross(leftBook, 1, 1, rightBook, 1, 1);
+    require(leftBook.order.size() == 2 && rightBook.order.size() == 2 &&
+                leftBook.sheets[1].frames.first().asset == tall &&
+                rightBook.sheets[1].frames.first().asset == wide &&
+                leftBook.sheets[1].frames.first().id == leftId,
+            "Swap across albums");
+    leftBook.sheets.insert(2, rightBook.sheets[1]);
+    leftBook.sheets.insert(3, Spread{});
+    auto spreadId = leftBook.sheets[1].id;
+    swapAcross(leftBook, 1, 1, leftBook, 2, 1);
+    require(leftBook.sheets[1].frames.first().asset == wide &&
+                leftBook.sheets[2].frames.first().asset == tall,
+            "Swap across sheets");
+    leftBook.sheets[2].locked = true;
+    require(!canMoveSpread(leftBook, 1, 3) && !canMoveSpread(leftBook, 2, 1) &&
+                !canMoveSpread(leftBook, 1, 0) &&
+                !canMoveSpread(leftBook, 3, 4),
+            "Fixed spread boundaries");
+    leftBook.sheets[2].locked = false;
+    SpreadList strip;
+    strip.resize(290, 500);
+    for (int i = 0; i < 5; ++i)
+      strip.addItem(QString::number(i));
+    strip.movable = [&](int a, int b) { return canMoveSpread(leftBook, a, b); };
+    strip.show();
+    app.processEvents();
+    auto atRow = [&](int i) { return strip.visualItemRect(strip.item(i)); };
+    require(strip.destination(1, atRow(3).bottomLeft()) == 3 &&
+                strip.destination(3, atRow(1).topLeft()) == 1 &&
+                strip.destination(1, atRow(0).topLeft()) < 0,
+            "Insertion line mapping");
+    strip.reorder = [&](int a, int b) { moveSpread(leftBook, a, b); };
+    auto sendDrag = [&](QEvent::Type type, QPoint point) {
+      QMouseEvent event(
+          type, point, strip.viewport()->mapToGlobal(point),
+          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+          Qt::NoModifier);
+      QApplication::sendEvent(strip.viewport(), &event);
+    };
+    auto dropAt = atRow(3).center() + QPoint(0, 4);
+    sendDrag(QEvent::MouseButtonPress, atRow(1).center());
+    sendDrag(QEvent::MouseMove, dropAt);
+    strip.grab().save("reorder14.png");
+    sendDrag(QEvent::MouseButtonRelease, dropAt);
+    require(leftBook.sheets[3].id == spreadId, "Drag spread");
+    leftBook.save("sorted.ophoto");
+    require(Book::open("sorted.ophoto").sheets[3].id == spreadId,
+            "Spread order persists");
     Flipbook reader(nullptr, photos, 0);
     reader.resize(920, 620);
     reader.show();
@@ -851,6 +919,36 @@ int main(int argc, char **argv) {
     QKeyEvent homeKey(QEvent::KeyPress, Qt::Key_Home, Qt::NoModifier);
     QApplication::sendEvent(&reader, &homeKey);
     require(reader.index() == 0, "Go to front cover");
+    auto speed = reader.findChild<QComboBox *>();
+    speed->setCurrentIndex(0);
+    for (auto toggle : reader.findChildren<QCheckBox *>())
+      toggle->setChecked(false);
+    reader.setPlaying(true);
+    reader.grab().save("show14.png");
+    auto tick = [&] {
+      QEventLoop loop;
+      QTimer::singleShot(2250, &loop, &QEventLoop::quit);
+      loop.exec();
+    };
+    tick();
+    require(reader.index() == 1 && reader.isPlaying(), "Slideshow advance");
+    reader.setPlaying(false);
+    tick();
+    require(reader.index() == 1 && !reader.isPlaying(), "Slideshow pause");
+    reader.setPlaying(true);
+    reader.go(2, false);
+    tick();
+    require(reader.index() == 2 && !reader.isPlaying(),
+            "Stop after back cover");
+    for (auto toggle : reader.findChildren<QCheckBox *>())
+      if (toggle->text() == "Loop")
+        toggle->setChecked(true);
+    reader.setPlaying(true);
+    require(reader.index() == 0, "Replay");
+    reader.go(2, false);
+    tick();
+    require(reader.index() == 0 && reader.isPlaying(),
+            "Loop from back to front");
     QApplication::sendEvent(&reader, &escape);
     require(!reader.isVisible(), "Exit preview");
     return 0;

@@ -17,10 +17,62 @@ Flipbook::Flipbook(QWidget *parent, const Book &album, int start)
                 "0;border-radius:6px;background:#e6fff4}");
   auto layout = new QVBoxLayout(this);
   layout->setContentsMargins(22, 12, 22, 14);
-  auto top = new QHBoxLayout;
-  layout->addLayout(top);
+  header = new QWidget;
+  footer = new QWidget;
+  auto top = new QHBoxLayout(header);
+  top->setContentsMargins(0, 0, 0, 0);
+  layout->addWidget(header);
   top->addWidget(new QLabel("<b>ALBUM PREVIEW</b>"));
   top->addStretch();
+  play = new QPushButton;
+  play->setAutoDefault(false);
+  play->setMinimumWidth(108);
+  play->setToolTip("Play or pause the slideshow (P)");
+  play->setStyleSheet("QPushButton{background:#abe8cd;color:#123a32;font-"
+                      "weight:bold} QPushButton:hover{background:#d2f9e6}");
+  speed = new QComboBox;
+  speed->setAccessibleName("Seconds per spread");
+  speed->setStyleSheet("QComboBox{background:#294342;color:white;padding:6px "
+                       "12px;border-radius:5px} "
+                       "QAbstractItemView{background:#294342;color:white;"
+                       "selection-background-color:#417568}");
+  for (int seconds : {2, 3, 5, 8, 10, 15, 30})
+    speed->addItem(QString("%1 sec").arg(seconds), seconds);
+  speed->setCurrentIndex(2);
+  repeat = new QCheckBox("Loop");
+  top->addWidget(play);
+  top->addWidget(speed);
+  top->addWidget(repeat);
+  clock.setSingleShot(true);
+  connect(&clock, &QTimer::timeout, this, [this] {
+    if (current == last()) {
+      if (repeat->isChecked())
+        go(0, false);
+      else
+        setPlaying(false);
+    } else
+      go(current + 1);
+  });
+  connect(play, &QPushButton::clicked, this, [this] { setPlaying(!playing); });
+  connect(speed, &QComboBox::currentIndexChanged, this, [this] { schedule(); });
+  connect(this, &QDialog::finished, this, [this] { setPlaying(false); });
+  for (auto widget : findChildren<QWidget *>())
+    widget->setMouseTracking(true);
+  auto pause = new QShortcut(QKeySequence(Qt::Key_P), this);
+  connect(pause, &QShortcut::activated, this, [this] { setPlaying(!playing); });
+  setMouseTracking(true);
+  inactivity.setSingleShot(true);
+  connect(&inactivity, &QTimer::timeout, this, [this] {
+    if (!playing)
+      return;
+    if (speed->view()->isVisible() || progress->isSliderDown()) {
+      revealControls();
+      return;
+    }
+    header->hide();
+    footer->hide();
+    setCursor(Qt::BlankCursor);
+  });
   animatePages = new QCheckBox("Page flips");
   animatePages->setChecked(true);
   top->addWidget(animatePages);
@@ -28,8 +80,9 @@ Flipbook::Flipbook(QWidget *parent, const Book &album, int start)
   top->addWidget(close);
   connect(close, &QPushButton::clicked, this, &QDialog::reject);
   layout->addStretch();
-  auto bottom = new QHBoxLayout;
-  layout->addLayout(bottom);
+  auto bottom = new QHBoxLayout(footer);
+  bottom->setContentsMargins(0, 0, 0, 0);
+  layout->addWidget(footer);
   back = new QPushButton("‹  Previous");
   next = new QPushButton("Next  ›");
   counter = new QLabel;
@@ -55,6 +108,7 @@ Flipbook::Flipbook(QWidget *parent, const Book &album, int start)
   connect(&turn, &QVariantAnimation::valueChanged, this, [this] { update(); });
   connect(&turn, &QVariantAnimation::finished, this, [this] {
     previous = {};
+    schedule();
     update();
   });
   for (auto key : {Qt::Key_Left, Qt::Key_Right, Qt::Key_Home, Qt::Key_End,
@@ -66,6 +120,30 @@ Flipbook::Flipbook(QWidget *parent, const Book &album, int start)
     });
   }
   controls();
+  setPlaying(false);
+}
+void Flipbook::revealControls() {
+  header->show();
+  footer->show();
+  unsetCursor();
+  if (playing)
+    inactivity.start(3000);
+  else
+    inactivity.stop();
+}
+void Flipbook::mouseMoveEvent(QMouseEvent *) { revealControls(); }
+void Flipbook::schedule() {
+  clock.stop();
+  if (playing && turn.state() != QAbstractAnimation::Running)
+    clock.start(1000 * speed->currentData().toInt());
+}
+void Flipbook::setPlaying(bool on) {
+  playing = on;
+  revealControls();
+  if (on && current == last())
+    go(0, false);
+  play->setText(on ? "Ⅱ   Pause" : "▶   Play");
+  schedule();
 }
 void Flipbook::controls() {
   QSignalBlocker block(progress);
@@ -134,6 +212,7 @@ void Flipbook::go(int target, bool animate) {
     turn.start();
   else
     previous = {};
+  schedule();
   update();
 }
 void Flipbook::resizeEvent(QResizeEvent *e) {
@@ -141,6 +220,7 @@ void Flipbook::resizeEvent(QResizeEvent *e) {
   turn.stop();
   previous = {};
   sheet = renderSheet(current);
+  schedule();
 }
 void Flipbook::paintEvent(QPaintEvent *) {
   QPainter p(this);
