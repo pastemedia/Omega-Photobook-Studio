@@ -10,7 +10,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y qt6-base-dev qt6-image-formats-plugins libzip-dev qpdf ninja-build
       - run: cmake -S . -B build -G Ninja && cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
-      - run: qpdf --check build/sample.pdf && test "$(qpdf --show-npages build/sample.pdf)" = 4
+      - run: qpdf --check build/wedding.pdf && qpdf --check build/sample.pdf && test "$(qpdf --show-npages build/sample.pdf)" = 4
       - run: QT_QPA_PLATFORM=offscreen build/OmegaPhotobookStudio --smoke
   windows:
     runs-on: windows-2022

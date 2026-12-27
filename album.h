@@ -15,6 +15,8 @@ struct Asset {
   QByteArray bytes;
   QSize pixels;
   QImage proxy;
+  bool favorite = false;
+  QString event;
 };
 struct Frame {
   QString asset;
@@ -29,7 +31,23 @@ struct Spread {
   QList<Frame> frames;
   bool locked = false;
   QString id = uid();
+  QString layout, subtitle;
+  int theme = 0;
 };
+struct WeddingOptions {
+  int theme = 1, density = 3, seed = 0;
+  bool panorama = false, unusedOnly = false, byName = false;
+};
+struct WeddingLayout {
+  QString name;
+  QList<QRect> boxes;
+};
+struct WeddingTheme {
+  QString name, paper, ink, accent, font;
+};
+const QList<WeddingTheme> &themes();
+QList<WeddingLayout> weddingLayouts(int w, int h, int count, bool cover,
+                                    bool panorama, bool title);
 struct Book {
   int width = 210000, height = 210000;
   QList<Spread> sheets = {{"Our story"}, {}, {"Back cover"}};
@@ -42,6 +60,8 @@ struct Book {
   QString add(QString, QByteArray);
   QList<Spread> roster(QString) const;
   void draft(int seed);
+  Book wedding(const WeddingOptions &) const;
+  QList<Spread> alternatives(int index, const WeddingOptions &) const;
   void save(QString) const;
   static Book open(QString);
   QStringList check(int ppi = 250) const;

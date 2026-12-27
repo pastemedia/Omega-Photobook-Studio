@@ -33,6 +33,9 @@ void Book::save(QString path) const {
                       {"pinned", f.pinned}});
     pages.append(QJsonObject{{"id", s.id},
                              {"title", s.title},
+                             {"layout", s.layout},
+                             {"theme", s.theme},
+                             {"subtitle", s.subtitle},
                              {"locked", s.locked},
                              {"frames", frames}});
   }
@@ -40,9 +43,12 @@ void Book::save(QString path) const {
   for (auto &key : order) {
     const auto &a = assets.constFind(key).value();
     total += a.bytes.size();
-    library.append(QJsonObject{{"id", key}, {"name", a.name}});
+    library.append(QJsonObject{{"id", key},
+                               {"name", a.name},
+                               {"favorite", a.favorite},
+                               {"event", a.event}});
   }
-  auto json = QJsonDocument(QJsonObject{{"version", 1},
+  auto json = QJsonDocument(QJsonObject{{"version", 2},
                                         {"widthUm", width},
                                         {"heightUm", height},
                                         {"library", library},
@@ -113,7 +119,8 @@ Book Book::open(QString path) {
   b.sheets.clear();
   b.width = obj["widthUm"].toInt();
   b.height = obj["heightUm"].toInt();
-  require(obj["version"].toInt() == 1 && b.width >= 50000 &&
+  int version = obj["version"].toInt();
+  require((version == 1 || version == 2) && b.width >= 50000 &&
               b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
               obj["library"].isArray(),
           "Unsupported book");
@@ -122,6 +129,12 @@ Book Book::open(QString path) {
     auto key = a["id"].toString();
     require(b.add(a["name"].toString(), get(assetPath(key))) == key,
             "Asset hash mismatch");
+    if (version == 2) {
+      require(a["favorite"].isBool() && a["event"].isString(),
+              "Invalid photo tags");
+      b.assets[key].favorite = a["favorite"].toBool();
+      b.assets[key].event = a["event"].toString();
+    }
   }
   QSet<QString> ids;
   auto id = [&](QJsonObject o) {
@@ -138,6 +151,14 @@ Book Book::open(QString path) {
                 o["title"].isString(),
             "Invalid sheet");
     Spread s{o["title"].toString(), {}, o["locked"].toBool(), id(o)};
+    if (version == 2) {
+      s.theme = o["theme"].toInt(-1);
+      require(s.theme >= 0 && s.theme < themes().size() &&
+                  o["layout"].isString() && o["subtitle"].isString(),
+              "Unsupported wedding style");
+      s.layout = o["layout"].toString();
+      s.subtitle = o["subtitle"].toString();
+    }
     for (auto value : o["frames"].toArray()) {
       auto a = value.toObject();
       auto r = a["rect"].toArray();

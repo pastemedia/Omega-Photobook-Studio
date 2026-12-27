@@ -1,4 +1,4 @@
-#include "album.h"
+#include "designer.h"
 #include <QtWidgets>
 class Canvas : public QWidget {
 public:
@@ -28,7 +28,7 @@ public:
       p.setPen(QPen(QColor("#e88937"), 3 / s));
       p.drawRect(frames[selected].rect);
     }
-    if (frames.empty()) {
+    if (frames.empty() && book->sheets[sheet].title.isEmpty()) {
       p.resetTransform();
       p.setPen(QColor("#42615a"));
       p.drawText(rect().translated(0, 42), Qt::AlignCenter,
@@ -92,7 +92,8 @@ class Studio : public QMainWindow {
                      : i == b.sheets.size() - 1
                          ? "Back cover"
                          : QString("Pages %1 – %2").arg(2 * i).arg(2 * i + 1);
-      pages->addItem(name + (s.locked ? "   • Locked" : ""));
+      pages->addItem(name + (s.layout.isEmpty() ? QString() : "\n" + s.layout) +
+                     (s.locked ? "   • Locked" : ""));
     }
     pages->setCurrentRow(canvas->sheet);
     auto key = photos->currentItem()
@@ -106,7 +107,10 @@ class Studio : public QMainWindow {
       auto item = new QListWidgetItem(
           QIcon(QPixmap::fromImage(a.proxy.scaled(112, 80, Qt::KeepAspectRatio,
                                                   Qt::SmoothTransformation))),
-          (used.contains(id) ? "✓ " : "") + a.name, photos);
+          (a.favorite ? QString("★ ") : QString()) +
+              (used.contains(id) ? "✓ " : "") + a.name +
+              (a.event.isEmpty() ? QString() : "\n" + a.event),
+          photos);
       item->setData(Qt::UserRole, id);
       if (id == key)
         photos->setCurrentItem(item);
@@ -156,6 +160,12 @@ class Studio : public QMainWindow {
       } else {
         for (auto &f : fs)
           require(!f.pinned, "Unpin before reflow");
+        if (sheet().theme) {
+          fs.append(Frame{key});
+          sheet() = b.alternatives(canvas->sheet, WeddingOptions{sheet().theme})
+                        .first();
+          return;
+        }
         auto boxes = recipe(b.span(canvas->sheet), b.height, fs.size() + 1, 0);
         fs.append(Frame{key});
         for (int i = 0; i < fs.size(); i++)
@@ -300,6 +310,39 @@ public:
     panel->addWidget(search);
     panel->addWidget(photos);
     panel->addWidget(info);
+    auto favorite = new QPushButton("★   Toggle favorite");
+    auto event = new QPushButton("Assign event…");
+    panel->addWidget(favorite);
+    panel->addWidget(event);
+    photos->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    for (auto button : {favorite, event})
+      connect(button, &QPushButton::clicked, this, [this, button, favorite] {
+        run([&] {
+          auto selected = photos->selectedItems();
+          require(!selected.empty(), "Select library photos first.");
+          QString tag;
+          if (button != favorite) {
+            bool ok;
+            tag = QInputDialog::getText(this, "Wedding event",
+                                        "Event name (blank clears)",
+                                        QLineEdit::Normal, {}, &ok)
+                      .trimmed();
+            if (!ok)
+              return;
+          }
+          edit(
+              [&] {
+                for (auto item : selected) {
+                  auto &a = b.assets[item->data(Qt::UserRole).toString()];
+                  if (button == favorite)
+                    a.favorite = !a.favorite;
+                  else
+                    a.event = tag;
+                }
+              },
+              true);
+        });
+      });
     photos->setIconSize({96, 72});
     photos->setDragEnabled(true);
     photos->setDragDropMode(QAbstractItemView::DragOnly);
@@ -386,16 +429,24 @@ public:
           }
         },
         "Ctrl+Y");
-    action(
-        album, "Auto design",
-        [&] {
-          if (QMessageBox::question(
-                  this, "Create draft",
-                  "Rebuild unlocked interiors in library order? Captioned and "
-                  "pinned spreads stay intact.") == QMessageBox::Yes)
-            edit([&] { b.draft(0); }, true);
-        },
-        "", true);
+    for (bool single : {true, false})
+      action(
+          album, single ? "Wedding templates" : "Auto design",
+          [this, single] {
+            Book source = b;
+            if (single && sheet().frames.empty()) {
+              auto selected = photos->selectedItems();
+              require(!selected.empty(), "Select photos in the library first. "
+                                         "Use Ctrl or Shift for several.");
+              for (auto item : selected)
+                source.sheets[canvas->sheet].frames.append(
+                    Frame{item->data(Qt::UserRole).toString()});
+            }
+            auto proposal = designWedding(this, source, canvas->sheet, single);
+            if (proposal)
+              edit([&] { b = *proposal; }, !single);
+          },
+          single ? "Ctrl+T" : "Ctrl+Shift+D", true);
     action(
         album, "Add spread",
         [&] {
@@ -481,6 +532,7 @@ public:
           edit([&] {
             require(!frame().pinned, "Unpin first");
             sheet().frames.removeAt(canvas->selected);
+            sheet().layout.clear();
           });
         },
         "Del");

@@ -130,7 +130,7 @@ QStringList Book::check(int ppi) const {
   QStringList issues;
   for (int i = 0; i < sheets.size(); i++) {
     auto &s = sheets[i];
-    if (s.frames.empty() && s.title.isEmpty())
+    if (s.frames.empty() && s.title.isEmpty() && s.subtitle.isEmpty())
       issues << QString("Sheet %1 is blank").arg(i + 1);
     for (auto &f : s.frames) {
       require(assets.contains(f.asset) && f.rect.width() > 0 &&
@@ -146,18 +146,68 @@ QStringList Book::check(int ppi) const {
   }
   return issues;
 }
+static QPainterPath mount(QString name, QRectF r) {
+  QPainterPath path;
+  if (name == "Garden arch") {
+    double y = r.top() + r.height() * .42;
+    path.moveTo(r.bottomLeft());
+    path.lineTo(r.left(), y);
+    path.cubicTo(r.left(), r.top() - r.height() * .14, r.right(),
+                 r.top() - r.height() * .14, r.right(), y);
+    path.lineTo(r.bottomRight());
+    path.closeSubpath();
+  } else if (name == "Cameo")
+    path.addEllipse(r);
+  else if (name == "Heirloom")
+    path.addRect(r);
+  return path;
+}
+static void sprig(QPainter &p, QPointF root, double length, QColor color) {
+  p.save();
+  p.translate(root);
+  p.scale(length / 100, length / 100);
+  p.setRenderHint(QPainter::Antialiasing);
+  for (int sign : {-1, 1}) {
+    p.save();
+    p.scale(sign, 1);
+    p.setPen(QPen(color, 1.1));
+    p.setBrush(Qt::NoBrush);
+    QPainterPath stem;
+    stem.moveTo(0, 0);
+    stem.quadTo(53, -3, 97, -55);
+    p.drawPath(stem);
+    for (int i = 1; i <= 6; i++) {
+      double t = i / 7.;
+      p.save();
+      p.translate(106 * t - 9 * t * t, -6 * t - 49 * t * t);
+      p.rotate((i % 2 ? 18 : -55) - t * 42);
+      QPainterPath leaf;
+      leaf.moveTo(0, 0);
+      leaf.quadTo(8, -8, 20, -2);
+      leaf.quadTo(9, 4, 0, 0);
+      p.fillPath(leaf, color);
+      p.restore();
+    }
+    p.restore();
+  }
+  p.restore();
+}
+
 void Book::draw(QPainter &p, int i, bool preview) const {
   p.save();
   p.setRenderHint(QPainter::SmoothPixmapTransform);
-  p.fillRect(QRect(0, 0, span(i), height), QColor("#fcfaf5"));
+  const auto &style = themes().at(sheets[i].theme);
+  p.fillRect(QRect(0, 0, span(i), height), QColor(style.paper));
   auto &s = sheets[i];
   auto label = [&](QRect r, QString str, int size) {
     if (str.isEmpty())
       return;
     p.save();
-    p.fillRect(r, QColor(252, 250, 245, 235));
-    p.setPen(QColor("#253d39"));
-    QFont font("Georgia");
+    QColor paper(style.paper);
+    paper.setAlpha(235);
+    p.fillRect(r, paper);
+    p.setPen(QColor(style.ink));
+    QFont font(style.font);
     font.setPixelSize(size);
     p.setFont(font);
     p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap, str);
@@ -169,11 +219,80 @@ void Book::draw(QPainter &p, int i, bool preview) const {
     double scale = scaleFor(f, a.pixels);
     double w = f.rect.width() / scale / a.pixels.width() * im.width(),
            h = f.rect.height() / scale / a.pixels.height() * im.height();
+    auto path = mount(s.layout, f.rect);
+    p.save();
+    if (!path.isEmpty()) {
+      p.setRenderHint(QPainter::Antialiasing);
+      p.setClipPath(path, Qt::IntersectClip);
+    }
     p.drawImage(QRectF(f.rect), im,
                 QRectF((im.width() - w) * f.x, (im.height() - h) * f.y, w, h));
+    p.restore();
+    if (!path.isEmpty()) {
+      p.save();
+      p.setRenderHint(QPainter::Antialiasing);
+      double unit = qMin(height, width);
+      for (double margin : {unit / 125, unit / 75}) {
+        p.setPen(QPen(QColor(style.accent),
+                      margin == unit / 125 ? unit / 470 : unit / 1050));
+        p.drawPath(mount(s.layout, QRectF(f.rect).adjusted(-margin, -margin,
+                                                           margin, margin)));
+      }
+      if (s.layout != "Heirloom")
+        sprig(p, QPointF(width * .5, f.rect.bottom() + unit * .026), unit * .17,
+              QColor(style.accent));
+      p.restore();
+    }
     int cap = f.rect.height() / 6;
     label({f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(), cap},
           f.caption, qMin(cap / 2, height / 45));
+  }
+  if (s.theme) {
+    const int unit = qMin(height, width);
+    bool facing = span(i) > width;
+    bool side =
+        facing && s.frames.size() == 1 &&
+        (s.frames[0].rect.right() < width || s.frames[0].rect.left() >= width);
+    int cx = facing && (!side || s.frames[0].rect.x() < width) ? 3 * width / 2
+                                                               : width / 2;
+    int cy = side || s.frames.empty() ? height / 2 : height - height / 12;
+    bool text = !s.title.isEmpty() || !s.subtitle.isEmpty();
+    if (text && !side && !s.frames.isEmpty())
+      p.fillRect(QRect(cx - width / 2, height - height / 6, width, height / 6),
+                 QColor(style.paper));
+    if (side)
+      sprig(p, QPointF(cx, cy + unit * .16), unit * .14, QColor(style.accent));
+    if (text || side) {
+      p.setRenderHint(QPainter::Antialiasing);
+      p.setPen(QPen(QColor(style.accent), unit / 900.));
+      int y = cy - (text ? unit / 15 : 0), d = unit / 105;
+      for (int sign : {-1, 1})
+        p.drawLine(cx + sign * d * 2, y, cx + sign * unit / 9, y);
+      p.drawPolygon(
+          QPolygon{{cx - d, y}, {cx, y - d}, {cx + d, y}, {cx, y + d}});
+      auto line = [&](QString str, QString family, int size, int center,
+                      QColor color, bool italic) {
+        if (str.isEmpty())
+          return;
+        QFont f(family);
+        f.setItalic(italic);
+        f.setPixelSize(size);
+        double length = QFontMetricsF(f).horizontalAdvance(str);
+        if (length > .86 * width)
+          f.setPixelSize(qMax(1, int(size * .86 * width / length)));
+        p.setFont(f);
+        p.setPen(color);
+        p.drawText(QRect(cx - width / 2, center - size, width, 2 * size),
+                   Qt::AlignCenter | Qt::TextSingleLine, str);
+      };
+      line(s.title, style.font, unit / 18,
+           cy - (s.subtitle.isEmpty() ? 0 : unit / 100), QColor(style.ink),
+           s.theme == 3);
+      line(s.subtitle, "Segoe UI", unit / 42, cy + unit / 23, QColor(style.ink),
+           false);
+    }
+    p.restore();
+    return;
   }
   int band = height / 7;
   label({0, s.frames.empty() ? (height - band) / 2 : height - band, span(i),
