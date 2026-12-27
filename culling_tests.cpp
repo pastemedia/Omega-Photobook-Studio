@@ -109,6 +109,9 @@ int main(int argc, char **argv) {
             "Protect placed frame");
     require(results[0].event == "Haldi" && results[2].event == "Reception" &&
                 eventFromPath("/Mehendi/IMG_30.png") == "Mehendi" &&
+                eventFromPath("anand_karaj.jpg") == "Anand Karaj" &&
+                eventFromPath("nikah.jpg") == "Nikah" &&
+                eventFromPath("pheras.jpg") == "Pheras" &&
                 eventFromPath("pre-wedding-05.jpg") == "Pre-wedding",
             "Event labels");
     QByteArray exif = QByteArray::fromHex(

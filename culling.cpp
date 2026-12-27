@@ -19,7 +19,10 @@ QString eventFromPath(const QString &path) {
       {"portraits|portrait|couple", "Portraits"},
       {"decor|details|venue", "Details"},
       {"dance|party", "Dancing"},
-      {"ceremony|pheras|nikah|wedding|vows", "Ceremony"},
+      {"pheras|phera", "Pheras"},
+      {"nikah|nikaah", "Nikah"},
+      {"anand karaj", "Anand Karaj"},
+      {"ceremony|wedding|vows", "Ceremony"},
       {"birthday", "Birthday"},
       {"graduation", "Graduation"}};
   QFileInfo info(path);

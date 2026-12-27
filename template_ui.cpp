@@ -1,3 +1,4 @@
+#include "indian.h"
 #include "tools_ui.h"
 #include "workspace.h"
 #include <QtWidgets>
@@ -25,6 +26,15 @@ std::optional<TemplateChoice> templateGallery(QWidget *parent,
   auto favourites = new QCheckBox("★  Favourites only");
   auto list = new QListWidget;
   auto browse = new QPushButton("＋   Import template…");
+  std::optional<TemplateChoice> collection;
+  auto builtIn = new QPushButton("Indian wedding library…");
+  builtIn->setObjectName("primary");
+  sidebar->addWidget(builtIn);
+  QObject::connect(builtIn, &QPushButton::clicked, &dlg, [&] {
+    collection = indianGallery(&dlg, album, active);
+    if (collection)
+      dlg.accept();
+  });
   sidebar->addWidget(new QLabel("<b>MY TEMPLATES</b>"));
   sidebar->addWidget(search);
   sidebar->addWidget(filter);
@@ -282,7 +292,11 @@ std::optional<TemplateChoice> templateGallery(QWidget *parent,
     }
   });
   reload({});
-  if (!dlg.exec() || !create->isEnabled())
+  if (!dlg.exec())
+    return {};
+  if (collection)
+    return collection;
+  if (!create->isEnabled())
     return {};
   return choice;
 }

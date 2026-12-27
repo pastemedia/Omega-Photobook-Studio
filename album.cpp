@@ -1,4 +1,5 @@
 #include "album.h"
+#include "indian.h"
 #include "omega/foundation/geometry.hpp"
 #include "photo_detail.h"
 QString digest(const QByteArray &data) {
@@ -300,6 +301,9 @@ void Book::draw(QPainter &p, int i, bool preview) const {
   const auto &style = themes().at(sheets[i].theme);
   p.fillRect(QRect(0, 0, span(i), height), QColor(style.paper));
   auto &s = sheets[i];
+  if (s.theme >= firstIndianTheme)
+    weddingPaper(p, s.theme, width, height, span(i) > width,
+                 s.layout == "Keepsake");
   auto label = [&](QPainter &p, QRect r, QString str, int size) {
     if (str.isEmpty())
       return;
@@ -326,7 +330,8 @@ void Book::draw(QPainter &p, int i, bool preview) const {
       const auto &f = s.frames[key - 1];
       composite(preview, p, f.rect, f.fade, [&](QPainter &p) {
         auto &a = assets.constFind(f.asset).value();
-        auto im = preview ? a.proxy : decode(a.bytes, 0);
+        bool illustrated = s.theme >= firstIndianTheme && a.placeholder();
+        auto im = preview || illustrated ? a.proxy : decode(a.bytes, 0);
         double scale = scaleFor(f, a.pixels);
         double w = f.rect.width() / scale / a.pixels.width() * im.width(),
                h = f.rect.height() / scale / a.pixels.height() * im.height();
@@ -343,9 +348,12 @@ void Book::draw(QPainter &p, int i, bool preview) const {
           p.setRenderHint(QPainter::Antialiasing);
           p.setClipPath(path, Qt::IntersectClip);
         }
-        p.drawImage(
-            QRectF(f.rect), im,
-            QRectF((im.width() - w) * f.x, (im.height() - h) * f.y, w, h));
+        if (illustrated)
+          weddingPlaceholder(p, s.theme, f.rect);
+        else
+          p.drawImage(
+              QRectF(f.rect), im,
+              QRectF((im.width() - w) * f.x, (im.height() - h) * f.y, w, h));
         p.restore();
         if (!path.isEmpty()) {
           p.save();

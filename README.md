@@ -1,12 +1,22 @@
-# Omega Photobook Studio · 0.19 photo review
+# Omega Photobook Studio · 0.20 Indian wedding library
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.19.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.20.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.19 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.20 opens project versions 1–7. Albums and templates with shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+
+## Indian wedding library
+
+Choose **Indian weddings** (Ctrl+Shift+T) or open the collection from Template Manager. Set the page size in the active album first. Use Studio 0.20 or later to open designs with the new themes.
+
+1. Browse Jaipur Palace, Kerala Kasavu, Mehendi Garden, Marigold, Indigo Jali and Manipuri Weave. These designs draw inspiration from regional textiles, flowers and architectural details. Select a cover or event thumbnail for a larger preview.
+2. Choose from 15 events. Pheras, Anand Karaj and Nikah are optional and start unchecked. Selecting a row previews it. Tick its box to include it. **Only selected** creates a short sequence with both covers and one event.
+3. Change the names, date, typeface, frame style and gap (percentage of the shorter page edge). Edit individual event headings and try Signature, Portrait story or Mosaic. After creation you can edit text and frames on the canvas and save a reusable template. Check spelling and font coverage before export.
+4. Start a new album to keep the active one intact. Optional event filling matches event tags in the current album, prioritises featured and highly rated photos and skips rejected images. The cover portrait and unmatched frames stay open. Double-click a photo to fill an available placeholder. Replace all illustrated placeholders before final export.
+5. To redesign one sheet, select a matching cover or interior and review the confirmation preview. Replacement resets crops and replaces artwork. Photos carry over in frame order and unused originals stay in the library. Unlock or unpin the destination first. Undo with Ctrl+Z.
 
 ## Photo library and automatic culling
 
@@ -143,7 +153,7 @@ Output is 300 ppi raster PDF with embedded ICCBased CMYK, explicit trim and blee
 ## Design a wedding album
 
 - Select photographs with Shift or Ctrl. Use **Assign event** for chapters such as Ceremony and Reception. Chapters appear in order of first import. Untagged photos form one group. Star favorite photos to favor larger frames.
-- Choose a blank cover or spread and select photos in the library. **Wedding templates** (Ctrl+T) previews matching arrangements. On a populated sheet it reflows the existing photos. Choose from 10 cover and 24 interior treatments across four palettes. Enter names and a date or location. Choose a thumbnail, inspect the actual crop, then apply. Untouched originals remain embedded. Use Crop / caption to refine positions.
+- Choose a blank cover or spread and select photos in the library. **Wedding templates** (Ctrl+T) previews matching arrangements. On a populated sheet it reflows the existing photos. Choose from 10 cover and 24 interior treatments across ten palettes. Enter names and a date or location. Choose a thumbnail, inspect the actual crop, then apply. Untouched originals remain embedded. Use Crop / caption to refine positions.
 - **Auto design** (Ctrl+Shift+D) compares Minimal, Story and Editorial density targets. Switch the preset to regenerate the preview. Inspect each sheet in the filmstrip. Choose import order or filename order within events. Slot assignment may rearrange photos within one spread. Variation nudges competing layouts. Allow photos across the fold only for appropriate binding. Run the separate face-aware crop command after approving the draft.
 - **Use unused photos only** fills available blanks and adds spreads as needed. Rebuild replaces ordinary interiors, consolidating repeats. Both modes protect covers, locked sheets and spreads containing pinned photos, titles, captions or custom crops. Review the preview and confirm once to create one undo operation. Manual removal or subsequent edits can change the design.
 - Layout scoring combines crop loss, effective resolution, favorite prominence, order and repeated motif penalties. A subset solver matches photos to slots, then dynamic programming groups adjacent photos within each chapter. The book stores the resulting frame geometry, style, event tags and favorites. Preview and proof share the same renderer.

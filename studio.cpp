@@ -1,6 +1,7 @@
 #include "culling.h"
 #include "designer.h"
 #include "flipbook.h"
+#include "indian.h"
 #include "layout_panel.h"
 #include "placement.h"
 #include "production.h"
@@ -42,7 +43,7 @@ static QIcon commandIcon(const QString &name) {
     line(3, 9, 15, 9);
     p.drawArc(9, 9, 12, 12, -90 * 16, 180 * 16);
   }
-  if (name == "Wedding templates") {
+  if (name == "Wedding templates" || name == "Indian weddings") {
     p.drawRoundedRect(2, 5, 20, 14, 1, 1);
     line(12, 5, 12, 19);
     line(12, 12, 22, 12);
@@ -1110,6 +1111,17 @@ class Studio : public QMainWindow, private Document {
           reflowSheet(b, canvas->sheet);
           return;
         }
+        if (sheet().theme >= firstIndianTheme) {
+          for (auto &f : fs)
+            if (!f.pinned && !sheet().blocked(f.layer) &&
+                !sheet().hidden(f.layer) &&
+                b.assets.constFind(f.asset)->placeholder()) {
+              f.asset = key;
+              return;
+            }
+          require(false, "Choose an existing frame to replace or drag onto "
+                         "empty space to add a photo.");
+        }
         if (sheet().theme) {
           fs.append(Frame{key});
           sheet() = b.alternatives(canvas->sheet, WeddingOptions{sheet().theme})
@@ -1276,8 +1288,9 @@ class Studio : public QMainWindow, private Document {
     makeTemplate(b).save(path);
     statusBar()->showMessage("Saved template  •  " + path, 6000);
   }
-  void useTemplate() {
-    auto choice = templateGallery(this, templates, b, canvas->sheet);
+  void useTemplate(bool builtIn = false) {
+    auto choice = builtIn ? indianGallery(this, b, canvas->sheet)
+                          : templateGallery(this, templates, b, canvas->sheet);
     if (!choice)
       return;
     if (choice->sheet < 0)
@@ -2197,6 +2210,9 @@ public:
             &QAction::trigger);
     action(editMenu, "Undo", [this] { historyStep(false); }, "Ctrl+Z", true);
     action(editMenu, "Redo", [this] { historyStep(true); }, "Ctrl+Y");
+    action(
+        album, "Indian weddings", [this] { useTemplate(true); }, "Ctrl+Shift+T",
+        true);
     for (bool single : {true, false})
       action(
           album, single ? "Wedding templates" : "Auto design",
@@ -2214,7 +2230,7 @@ public:
             if (proposal)
               edit([&] { b = *proposal; }, !single);
           },
-          single ? "Ctrl+T" : "Ctrl+Shift+D", true);
+          single ? "Ctrl+T" : "Ctrl+Shift+D", !single);
     action(
         album, "Add spread",
         [&] {

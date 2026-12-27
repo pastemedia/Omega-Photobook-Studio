@@ -8,7 +8,13 @@ const QList<WeddingTheme> &themes() {
       {"Ivory & brass", "#fbf6ed", "#3b3027", "#a27840", "Georgia"},
       {"Midnight garden", "#152d2a", "#fff6dc", "#d9b778", "Palatino Linotype"},
       {"Rose silk", "#f5e7e4", "#522e3a", "#ad6774", "Georgia"},
-      {"Silver halide", "#f6f6f3", "#181a1c", "#62686b", "Segoe UI Light"}};
+      {"Silver halide", "#f6f6f3", "#181a1c", "#62686b", "Segoe UI Light"},
+      {"Jaipur Palace", "#581e31", "#fff3d6", "#e7bc77", "Georgia"},
+      {"Kerala Kasavu", "#fff9e9", "#244c3f", "#a47b29", "Palatino Linotype"},
+      {"Mehendi Garden", "#123f35", "#fbf2ce", "#c7b969", "Georgia"},
+      {"Marigold", "#fff0cc", "#773222", "#be5719", "Cambria"},
+      {"Indigo Jali", "#132844", "#f2e9d8", "#8bcfc8", "Palatino Linotype"},
+      {"Manipuri Weave", "#391d39", "#fff3e9", "#ea927f", "Cambria"}};
   return palettes;
 }
 // All cuts use integer micrometres. Panels on either side of a fold are
