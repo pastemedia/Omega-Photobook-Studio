@@ -1,5 +1,6 @@
 #include "canvas.h"
 #include "tools_ui.h"
+#include "workspace.h"
 #include <QtWidgets>
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
@@ -639,6 +640,48 @@ int main(int argc, char **argv) {
                 pastedAlbum.sheets[0].frames[0].zoom == 1.75,
             "Clipboard round trip");
     pastedAlbum.proof("clipboard.pdf", true);
+    Book other;
+    auto snapshot = captureArtwork(album, 1, {root});
+    importPhotosFromClip(other, snapshot);
+    other.assets[photoId].name = "Keep me.png";
+    importPhotosFromClip(other, snapshot);
+    require(other.order.size() == 1 && other.assets[photoId].bytes == bytes &&
+                other.assets[photoId].name == "Keep me.png",
+            "Cross-album photo deduplication");
+    other.sheets[1] = pasteArtwork(snapshot, other.sheets[1],
+                                   {0, 0, other.span(1), other.height}, true)
+                          .sheet;
+    other.save("transfer.ophoto");
+    auto destination = Book::open("transfer.ophoto");
+    require(destination.sheets[1].frames[0].id !=
+                    album.sheets[1].frames[0].id &&
+                destination.sheets[1].folders.size() == 2,
+            "Cross-album nested paste");
+    auto designCopy = makeTemplate(album);
+    designCopy.save("card.otemplate");
+    auto cardLayout = Book::open("card.otemplate");
+    require(cardLayout.order.size() == 1 &&
+                !cardLayout.assets.contains(photoId) &&
+                cardLayout.assets.first().placeholder() &&
+                cardLayout.sheets[1].frames.first().caption.isEmpty() &&
+                cardLayout.check().join(" ").contains("replace template photo"),
+            "Sanitized template");
+    auto originalId = destination.sheets[1].id;
+    applyTemplate(destination, 1, cardLayout, 1);
+    require(destination.sheets[1].id == originalId &&
+                destination.sheets[1].frames[0].asset == photoId &&
+                destination.sheets[1].frames[0].zoom == 1,
+            "Template refills");
+    Book emptyBook;
+    applyTemplate(emptyBook, 1, cardLayout, 1);
+    require(emptyBook.assets.first().placeholder(), "Empty sheet placeholders");
+    refused = false;
+    try {
+      applyTemplate(emptyBook, 0, cardLayout, 1);
+    } catch (...) {
+      refused = true;
+    }
+    require(refused, "Reject incompatible template");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();

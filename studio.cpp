@@ -83,22 +83,37 @@ static QIcon commandIcon(const QString &name) {
   return QIcon(icon);
 }
 #include "canvas.h"
-class Studio : public QMainWindow {
+#include "workspace.h"
+struct Document {
   Book b;
+  QString file, recovery, name, filter;
+  bool dirty = false, needsRecovery = false;
+  QList<Book> past, future;
+  QMap<QString, QSet<int>> collapsed;
+  int view = 1;
+  double scale = 1;
+  QPointF offset;
+  QList<int> selection;
+  QSet<QString> selectedPhotos;
+};
+class Studio : public QMainWindow, private Document {
   std::optional<ArtworkClip> clipboard;
   QAction *pasteAction = nullptr, *pasteHere = nullptr;
   void copySelection() {
-    clipboard = copyArtwork(sheet(), canvas->ids());
+    clipboard = captureArtwork(b, canvas->sheet, canvas->ids());
     pasteAction->setEnabled(true);
     pasteHere->setEnabled(true);
-    statusBar()->showMessage(
-        QString("Copied %1 layer(s)   •   Choose a spread and press Ctrl+V")
-            .arg(clipboard->roots.size()),
-        4500);
+    statusBar()->showMessage(QString("Copied %1 layer(s)   •   Choose an album "
+                                     "or spread and press Ctrl+V")
+                                 .arg(clipboard->roots.size()),
+                             4500);
   }
   void pasteSelection(const ArtworkClip &clip, bool inPlace = false) {
     auto pasted = pasteArtwork(clip, sheet(), canvas->paper(), inPlace);
-    edit([&] { sheet() = pasted.sheet; });
+    edit([&] {
+      importPhotosFromClip(b, clip);
+      sheet() = pasted.sheet;
+    });
     canvas->selectIds(pasted.ids);
     canvas->setFocus();
     statusBar()->showMessage(pasted.reduced
@@ -106,9 +121,7 @@ class Studio : public QMainWindow {
                                  : "Pasted artwork   •   Ctrl+Z to undo",
                              4000);
   }
-  QString file, recovery;
-  bool dirty = false;
-  QList<Book> past, future;
+
   Canvas *canvas = new Canvas;
   QListWidget *photos = new QListWidget, *pages = new QListWidget;
   QLabel *info = new QLabel;
@@ -127,7 +140,7 @@ class Studio : public QMainWindow {
                            QString::fromUtf8(e.what()));
     }
   }
-  QMap<QString, QSet<int>> collapsed;
+
   QListWidget *layers = new QListWidget;
   int rowKey(int n) { return layers->item(n)->data(Qt::UserRole).toInt(); }
   void mirrorSelection(const QList<int> &ids) {
@@ -604,11 +617,15 @@ class Studio : public QMainWindow {
     QSignalBlocker guard(pages);
     pages->clear();
     pages->setIconSize({92, 54});
+    int emptyFrames = 0, photoCount = 0;
     QSet<QString> used;
     for (int i = 0; i < b.sheets.size(); i++) {
       auto &s = b.sheets[i];
       for (auto &f : s.frames)
-        used.insert(f.asset);
+        if (b.assets.constFind(f.asset)->placeholder())
+          ++emptyFrames;
+        else
+          used.insert(f.asset);
       QString name = i == 0 ? "Front cover"
                      : i == b.sheets.size() - 1
                          ? "Back cover"
@@ -625,6 +642,9 @@ class Studio : public QMainWindow {
     photos->clear();
     for (auto &id : b.order) {
       auto &a = b.assets.constFind(id).value();
+      if (a.placeholder())
+        continue;
+      ++photoCount;
       if (!a.name.contains(search->text(), Qt::CaseInsensitive))
         continue;
       auto item = new QListWidgetItem(
@@ -638,11 +658,14 @@ class Studio : public QMainWindow {
       if (id == key)
         photos->setCurrentItem(item);
     }
-    info->setText(QString("%1 photos   /   %2 used")
-                      .arg(b.order.size())
-                      .arg(used.size()));
-    setWindowTitle((dirty ? QString("* ") : QString()) +
-                   (file.isEmpty() ? "Untitled" : QFileInfo(file).fileName()) +
+    info->setText(
+        QString("%1 photos   /   %2 used").arg(photoCount).arg(used.size()) +
+        (emptyFrames ? QString("   /   %1 to fill").arg(emptyFrames)
+                     : QString()));
+    tabs->setTabText(current, (dirty ? QString("●  ") : QString()) +
+                                  QString(label()).replace("&", "&&"));
+    tabs->setTabToolTip(current, file.isEmpty() ? name : file);
+    setWindowTitle((dirty ? QString("* ") : QString()) + label() +
                    "  •  Omega Photobook Studio");
     statusBar()->showMessage(
         QString("%1 pages    •    %2 × %3  %4    •    "
@@ -659,6 +682,18 @@ class Studio : public QMainWindow {
     int index = canvas->sheet;
     try {
       fn();
+      for (const auto &id : QStringList(b.order)) {
+        if (!b.assets.constFind(id)->placeholder())
+          continue;
+        bool used = false;
+        for (const auto &spread : std::as_const(b.sheets))
+          for (const auto &f : spread.frames)
+            used |= f.asset == id;
+        if (!used) {
+          b.order.removeAll(id);
+          b.assets.remove(id);
+        }
+      }
       b.check();
     } catch (...) {
       b = before;
@@ -669,7 +704,7 @@ class Studio : public QMainWindow {
     if (past.size() > 25)
       past.removeFirst();
     future.clear();
-    dirty = true;
+    dirty = needsRecovery = true;
     refresh();
   }
   void place() {
@@ -709,6 +744,9 @@ class Studio : public QMainWindow {
       return false;
     if (!path.endsWith(".ophoto", Qt::CaseInsensitive))
       path += ".ophoto";
+    int other = findOpen(path);
+    require(other < 0 || other == current,
+            "This album is open in another tab. Choose a different filename.");
     b.save(path);
     file = path;
     dirty = false;
@@ -720,13 +758,92 @@ class Studio : public QMainWindow {
     if (!dirty)
       return true;
     auto choice = QMessageBox::question(
-        this, "Unsaved changes", "Save this album?",
+        this, "Unsaved changes", "Save changes to " + label() + "?",
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
     if (choice == QMessageBox::Discard) {
       QFile::remove(recovery);
       return true;
     }
     return choice == QMessageBox::Save && save();
+  }
+  QTabBar *tabs = new QTabBar;
+  QList<Document> docs;
+  int current = -1, serial = 0;
+  QString directory, templates;
+  QString label() const {
+    return file.isEmpty() ? name : QFileInfo(file).fileName();
+  }
+  void switchTo(int index) {
+    if (index == current || index < 0)
+      return;
+    QSignalBlocker block(tabs), filterBlock(search);
+    if (current >= 0) {
+      view = canvas->sheet;
+      scale = canvas->zoom;
+      offset = canvas->pan;
+      selection = canvas->ids();
+      filter = search->text();
+      selectedPhotos.clear();
+      for (auto item : photos->selectedItems())
+        selectedPhotos.insert(item->data(Qt::UserRole).toString());
+      docs[current] = std::move(static_cast<Document &>(*this));
+    }
+    current = index;
+    static_cast<Document &>(*this) = std::move(docs[current]);
+    tabs->setCurrentIndex(current);
+    search->setText(filter);
+    photos->clear();
+    canvas->sheet = view;
+    canvas->zoom = scale;
+    canvas->pan = offset;
+    canvas->zoomChanged(qRound(scale * 100));
+    refresh();
+    for (int i = 0; i < photos->count(); ++i) {
+      auto item = photos->item(i);
+      if (selectedPhotos.contains(item->data(Qt::UserRole).toString())) {
+        photos->setCurrentItem(item, QItemSelectionModel::Select);
+      }
+    }
+    canvas->selectIds(selection);
+    canvas->setFocus();
+  }
+  void load(Book next, QString path, QString title = {}, QString restore = {}) {
+    Document doc;
+    doc.b = std::move(next);
+    doc.file = path;
+    doc.dirty = doc.needsRecovery = !title.isEmpty();
+    doc.name = title.isEmpty() ? QString("Untitled %1").arg(++serial) : title;
+    doc.recovery = restore.isEmpty()
+                       ? directory + "/recovery-" + uid() + ".ophoto"
+                       : restore;
+    docs.append(std::move(doc));
+    QSignalBlocker block(tabs);
+    tabs->addTab("");
+    switchTo(tabs->count() - 1);
+  }
+  int findOpen(QString path) const {
+    if (!QFileInfo::exists(path))
+      return -1;
+    for (int i = 0; i < docs.size(); ++i) {
+      const auto &other = i == current ? file : docs.at(i).file;
+      if (!other.isEmpty() && QFileInfo(other) == QFileInfo(path))
+        return i;
+    }
+    return -1;
+  }
+  void closeTab(int index, bool exiting = false) {
+    switchTo(index);
+    if (!leave())
+      return;
+    QSignalBlocker block(tabs);
+    tabs->removeTab(index);
+    docs.removeAt(index);
+    current = -1;
+    if (docs.isEmpty()) {
+      if (!exiting)
+        load(Book(), {});
+    } else
+      switchTo(tabs->currentIndex());
   }
   void closeEvent(QCloseEvent *e) override {
     e->ignore();
@@ -736,22 +853,47 @@ class Studio : public QMainWindow {
         return;
     }
     run([&] {
-      if (leave())
-        e->accept();
+      while (current >= 0) {
+        int count = tabs->count();
+        closeTab(current, true);
+        if (count == tabs->count())
+          return;
+      }
+      e->accept();
     });
   }
-  void load(Book next, QString path) {
-    clipboard.reset();
-    pasteAction->setEnabled(false);
-    pasteHere->setEnabled(false);
-    b = next;
-    file = path;
-    canvas->sheet = 1;
-    canvas->fit();
-    dirty = false;
-    past.clear();
-    future.clear();
-    refresh();
+  void saveTemplate() {
+    QFileDialog dialog(this, "Save album as template", templates,
+                       "Omega template (*.otemplate)");
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix("otemplate");
+    if (!dialog.exec())
+      return;
+    auto path = dialog.selectedFiles().first();
+    require(path.endsWith(".otemplate", Qt::CaseInsensitive),
+            "Use the .otemplate extension.");
+    if (QMessageBox::question(
+            this, "Save custom template",
+            "Save all sheets with photo placeholders? Text, titles and group "
+            "names remain. Check them for personal details before sharing.") !=
+        QMessageBox::Yes)
+      return;
+    makeTemplate(b).save(path);
+    statusBar()->showMessage("Saved template  •  " + path, 6000);
+  }
+  void useTemplate() {
+    auto choice = templateGallery(this, templates, b, canvas->sheet);
+    if (!choice)
+      return;
+    if (choice->sheet < 0)
+      load(choice->design, {}, choice->name + " (copy)");
+    else
+      edit([&] {
+        applyTemplate(b, canvas->sheet, choice->design, choice->sheet);
+      });
+    statusBar()->showMessage(
+        "Select a photo frame and double-click a library photo to fill it.",
+        8000);
   }
   void importPhotos() {
     auto paths = QFileDialog::getOpenFileNames(
@@ -889,14 +1031,68 @@ public:
     b = past.takeLast();
     canvas->sheet = index;
     refresh();
+    canvas->selectIds({-1, -2});
+    canvas->zoomTo(1.25, canvas->centerPoint());
+    int source = current;
+    auto sourceRecovery = recovery;
+    auto history = past.size();
+    load(Book(), {});
+    require(!dirty && past.isEmpty() && canvas->zoom == 1 &&
+                recovery != sourceRecovery,
+            "Independent document");
+    pasteSelection(*clipboard);
+    require(past.size() == 1 && past.first().sheets[1].elements.isEmpty() &&
+                sheet().elements.size() == 2,
+            "Paste in tab");
+    tabs->setCurrentIndex(source);
+    require(dirty && canvas->ids().size() == 2 && past.size() == history &&
+                canvas->zoom == 1.25,
+            "Restore tab");
+    canvas->fit();
+    if (QFile::exists("card.otemplate")) {
+      QTemporaryDir library;
+      require(
+          library.isValid() &&
+              QFile::copy("card.otemplate", library.filePath("Card.otemplate")),
+          "Template fixture");
+      QTimer::singleShot(200, [] {
+        if (auto dlg =
+                qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+          dlg->grab().save("gallery.png");
+          dlg->accept();
+        }
+      });
+      auto card = templateGallery(this, library.path(), b, canvas->sheet);
+      require(card && card->name == "Card" && card->design.assets.size() == 1 &&
+                  card->design.assets.first().placeholder(),
+              "Gallery preview");
+    }
+    if (QFile::exists("clipboard.ophoto")) {
+      load(Book::open("clipboard.ophoto"), "clipboard.ophoto");
+      require(findOpen("clipboard.ophoto") == current, "Find open path");
+      canvas->selectIds({1});
+      copySelection();
+      closeTab(current);
+      switchTo(source + 1);
+      pasteSelection(*clipboard);
+      require(b.order.size() == 1 && sheet().frames.size() == 1 &&
+                  past.last().order.isEmpty(),
+              "Closed source photo paste");
+    }
     dirty = false;
+    closeTab(current);
+    switchTo(source);
+    dirty = false;
+    refresh();
     focusLayer(-1);
   }
   Studio() {
     auto dir =
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(dir);
-    recovery = dir + "/recovery.ophoto";
+    directory = dir;
+    templates = dir + "/Templates";
+    QDir().mkpath(templates);
     canvas->book = &b;
     canvas->selectionChanged = [this](QList<int> ids) { mirrorSelection(ids); };
     canvas->resizeSelection = [this](QList<int> ids, QRect target,
@@ -945,7 +1141,40 @@ public:
         "QPushButton{padding:7px;background:#e1ebe5;color:#143e36;border-"
         "radius:4px} QPushButton:hover{background:#cedfd5}");
     auto split = new QSplitter;
-    setCentralWidget(split);
+    auto center = new QWidget;
+    setCentralWidget(center);
+    auto stack = new QVBoxLayout(center);
+    stack->setContentsMargins(0, 0, 0, 0);
+    stack->setSpacing(0);
+    auto strip = new QWidget;
+    strip->setStyleSheet(
+        "QWidget{background:#e0ebe6;} QTabBar::tab{padding:8px "
+        "14px;color:#31594f;border-right:1px solid #c7d8d1;} "
+        "QTabBar::tab:hover{background:#eff5f2;} "
+        "QTabBar::tab:selected{background:white;color:#123d33;border-bottom:"
+        "3px solid #23856c;} QPushButton{font-weight:bold;color:#184f42;} "
+        "QPushButton:hover{background:white;}");
+    auto row = new QHBoxLayout(strip);
+    row->setContentsMargins(4, 0, 6, 0);
+    tabs->setTabsClosable(true);
+    tabs->setExpanding(false);
+    tabs->setElideMode(Qt::ElideMiddle);
+    tabs->setUsesScrollButtons(true);
+    row->addWidget(tabs);
+    auto plus = new QPushButton("+  Album");
+    plus->setToolTip("New album (Ctrl+N)");
+    row->addWidget(plus);
+    row->addStretch();
+    auto gallery = new QPushButton("▦  Templates");
+    row->addWidget(gallery);
+    auto saveDesign = new QPushButton("Save as template…");
+    row->addWidget(saveDesign);
+    stack->addWidget(strip);
+    stack->addWidget(split, 1);
+    connect(tabs, &QTabBar::currentChanged, this,
+            [this](int i) { switchTo(i); });
+    connect(tabs, &QTabBar::tabCloseRequested, this,
+            [this](int i) { run([&] { closeTab(i); }); });
     auto left = new QWidget;
     auto panel = new QVBoxLayout(left);
     search->setPlaceholderText("Find a photograph");
@@ -1136,21 +1365,45 @@ public:
         fileMenu, "New",
         [&] {
           Book next;
-          if (setupPage(this, next, true) && leave())
+          if (setupPage(this, next, true))
             load(next, {});
         },
         "Ctrl+N", true);
+    connect(plus, &QPushButton::clicked, fileMenu->actions().last(),
+            &QAction::trigger);
     action(
         fileMenu, "Open",
         [&] {
-          auto path = QFileDialog::getOpenFileName(this, "Open album", {},
-                                                   "Albums (*.ophoto)");
-          if (!path.isEmpty() && leave())
-            load(Book::open(path), path);
+          auto paths = QFileDialog::getOpenFileNames(this, "Open albums", {},
+                                                     "Albums (*.ophoto)");
+          for (const auto &path : paths)
+            run([&] {
+              int i = findOpen(path);
+              if (i >= 0)
+                switchTo(i);
+              else
+                load(Book::open(path), path);
+            });
         },
         "Ctrl+O", true);
     action(fileMenu, "Save", [&] { save(); }, "Ctrl+S", true);
     action(fileMenu, "Save as", [&] { save(true); }, "Ctrl+Shift+S");
+    action(fileMenu, "Close album", [&] { closeTab(current); }, "Ctrl+W");
+    action(
+        fileMenu, "Next album",
+        [&] { switchTo((current + 1) % tabs->count()); }, "Ctrl+Tab");
+    action(
+        fileMenu, "Previous album",
+        [&] { switchTo((current + tabs->count() - 1) % tabs->count()); },
+        "Ctrl+Shift+Tab");
+    fileMenu->addSeparator();
+    action(fileMenu, "Custom templates…", [&] { useTemplate(); });
+    connect(gallery, &QPushButton::clicked, fileMenu->actions().last(),
+            &QAction::trigger);
+    action(fileMenu, "Save album as template…", [&] { saveTemplate(); });
+    connect(saveDesign, &QPushButton::clicked, fileMenu->actions().last(),
+            &QAction::trigger);
+    fileMenu->addSeparator();
     action(fileMenu, "Import photos", [&] { importPhotos(); }, "Ctrl+I", true);
     action(
         editMenu, "Undo",
@@ -1158,7 +1411,7 @@ public:
           if (!past.empty()) {
             future << b;
             b = past.takeLast();
-            dirty = true;
+            dirty = needsRecovery = true;
             refresh();
           }
         },
@@ -1169,7 +1422,7 @@ public:
           if (!future.empty()) {
             past << b;
             b = future.takeLast();
-            dirty = true;
+            dirty = needsRecovery = true;
             refresh();
           }
         },
@@ -1657,7 +1910,9 @@ public:
                   "Select an unlocked, visible text box first.");
         },
         "F2");
-    canvas->textMode = [this, left, right, bar, tools, help](bool active) {
+    canvas->textMode = [this, left, right, bar, tools, help,
+                        strip](bool active) {
+      strip->setEnabled(!active);
       left->setEnabled(!active);
       right->setEnabled(!active);
       menuBar()->setEnabled(!active);
@@ -1810,26 +2065,40 @@ public:
         "Ctrl+Shift+L");
     auto timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, [&] {
-      if (dirty)
-        try {
-          b.save(recovery);
-        } catch (...) {
-          statusBar()->showMessage(
-              "Recovery save failed. Save a project copy now.");
-        }
+      for (int i = 0; i < docs.size(); ++i) {
+        Document &doc = i == current ? static_cast<Document &>(*this) : docs[i];
+        if (doc.dirty && doc.needsRecovery)
+          try {
+            doc.b.save(doc.recovery);
+            doc.needsRecovery = false;
+          } catch (...) {
+            statusBar()->showMessage(
+                "Recovery failed. Save " +
+                (doc.file.isEmpty() ? doc.name : doc.file) + " now.");
+          }
+      }
     });
     timer->start(60000);
-    refresh();
-    if (!QCoreApplication::arguments().contains("--smoke") &&
-        QFile::exists(recovery) &&
-        QMessageBox::question(this, "Recovery",
-                              "Restore the last autosaved album?") ==
-            QMessageBox::Yes)
-      run([&] {
-        load(Book::open(recovery), {});
-        dirty = true;
-        refresh();
-      });
+    if (!QCoreApplication::arguments().contains("--smoke")) {
+      for (auto info :
+           QDir(dir).entryInfoList({"recovery.ophoto", "recovery-*.ophoto"},
+                                   QDir::Files, QDir::Time)) {
+        auto path = info.absoluteFilePath();
+        auto choice = QMessageBox::question(
+            this, "Recovery",
+            "Restore autosave from " + info.lastModified().toString() + "?",
+            QMessageBox::Yes | QMessageBox::Discard | QMessageBox::Cancel);
+        if (choice == QMessageBox::Yes)
+          run([&] {
+            load(Book::open(path), {},
+                 "Recovered " + info.lastModified().toString("hh-mm-ss"), path);
+          });
+        else if (choice == QMessageBox::Discard)
+          QFile::remove(path);
+      }
+    }
+    if (current < 0)
+      load(Book(), {});
   }
 };
 int main(int argc, char **argv) {

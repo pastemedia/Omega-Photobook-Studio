@@ -17,6 +17,10 @@ struct Asset {
   QImage proxy;
   bool favorite = false;
   QString event;
+  bool placeholder() const {
+    return name == "Replace photo.png" &&
+           bytes.contains("OmegaTemplatePlaceholder");
+  }
 };
 struct Fade {
   int mode = 0, start = 100, end = 0;

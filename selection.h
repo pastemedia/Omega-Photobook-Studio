@@ -15,6 +15,7 @@ Spread changeArtwork(const Spread &, const QSet<int> &, const SharedChanges &);
 struct ArtworkClip {
   Spread source;
   QList<int> roots;
+  QMap<QString, Asset> photos;
 };
 struct PasteResult {
   Spread sheet;

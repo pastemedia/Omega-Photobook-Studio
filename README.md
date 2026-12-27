@@ -1,18 +1,25 @@
-# Omega Photobook Studio · 0.10 selection editing preview
+# Omega Photobook Studio · 0.11 multi-album preview
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.10.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.11.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.10 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.11 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+
+## Albums and reusable templates
+
+- **Work in tabs.** Open one or more albums with Ctrl+O. Ctrl+N creates a new album. Ctrl+Tab and Ctrl+Shift+Tab cycle through tabs. Ctrl+W closes one. A dot marks unsaved changes. Each tab keeps its own undo history, sheet, selection, zoom, pan and photo filter. Opening the same file again selects its tab.
+- **Save as template** writes an editable .otemplate for the entire album. The default Templates folder appears in the gallery. Use Browse for files stored elsewhere. The template keeps text, titles, artwork, guides and folder names. Review personal wording before sharing. Original photos, photo names, crops and frame captions are removed. Sheets, folders and photo frames are unlocked for reuse.
+- **Templates** previews each sheet. Start a new album or replace a matching cover or spread of the same size. Replacement keeps photos in frame order, resets crops and leaves surplus photos in the library. Unlock and unpin existing artwork first. Undo with Ctrl+Z.
+- **Fill placeholders.** Import photos, select a placeholder frame, then double-click a library photo. Check the remaining count in the library and run Preflight before exporting. Unfilled frames appear in output.
 
 ## Selection editing
 
 - **Resize and rotate together.** Shift-click artwork or drag a marquee. Use a corner for proportional resizing, a side for one axis, Shift-drag a corner for free scaling, or turn the amber handle. Shift snaps turns to 15°. Esc cancels the preview. Each transform is one undo step. Unlock pinned or locked members first.
 - **Selection properties (Ctrl+E).** Set width and height percentages and relative rotation. Check only the overrides you want to apply. Uniform opacity replaces gradients, and Object angle overrides each final angle. Color affects text and shapes. Font, text size, line weight and photo zoom affect matching types. Inline text overrides remain intact. Compare with Show original before applying.
-- **Copy across spreads.** Ctrl+C copies artwork inside this album. Choose a destination thumbnail and use Ctrl+V. New layers appear above existing ones. Paste shifts artwork into bounds, scaling it down if needed. On the source spread it offsets the copy by 5 mm when space permits. Ctrl+Shift+V preserves the original position or warns if a frame would fall outside the spread. Ctrl+D duplicates the selection. Whole folders retain nesting. Individual members copied separately become independent layers. Fixed template titles are excluded. Opening another album clears the artwork clipboard. During text editing, normal text clipboard shortcuts apply.
+- **Copy across albums.** Ctrl+C copies artwork and referenced photos. Choose a destination tab and sheet thumbnail and use Ctrl+V. New layers appear above existing ones. Paste shifts artwork into bounds, scaling it down if needed. On the source spread it offsets the copy by 5 mm when space permits. Ctrl+Shift+V preserves the original position or warns if a frame would fall outside the spread. Ctrl+D duplicates the selection. Whole folders retain nesting. Individual members copied separately become independent layers. Fixed template titles are excluded. The in-app clipboard survives closing the source tab. Identical photo bytes reuse the destination library entry. Undo removes the paste and newly imported assets together. During text editing, normal text clipboard shortcuts apply.
 
 ## Smart canvas
 
@@ -111,7 +118,7 @@ omega-photobook-cli export album.ophoto --preset lab-spreads --output delivery
 
 ## Constraints and remaining work
 
-- v6 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. A single local recovery snapshot is attempted every minute when dirty. Run one editor instance at a time.
+- v6 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. Every minute, Studio attempts a separate local recovery snapshot for each changed album, including background tabs. Relaunch to review available snapshots. Run one editor instance at a time.
 - Automatic event detection, culling, numerical ratings, perspective transforms, linked files, a durable edit journal, a disk catalog and bounded background workers remain pending. Larger libraries and high-resolution exports can block the UI. Qt uses installed fonts and local image plugins.
 - This is a proof workflow. Complete shop profile calibration, revision approval locking and independent standards validation before any production pilot. Validate on Windows and low-memory hardware. Complete distribution notices, dependency audit, SBOM, signed installer and operator acceptance before release.
 

@@ -178,6 +178,8 @@ QStringList Book::check(int ppi) const {
               "Invalid frame or missing asset");
       if (s.hidden(f.layer))
         continue;
+      if (assets.constFind(f.asset)->placeholder())
+        issues << QString("Sheet %1: replace template photo").arg(i + 1);
       double effective = 25400 / scaleFor(f, assets.constFind(f.asset)->pixels);
       if (effective < ppi)
         issues << QString("Sheet %1: %2 ppi").arg(i + 1).arg(int(effective));
