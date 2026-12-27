@@ -7,9 +7,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - run: sudo apt-get update && sudo apt-get install -y qt6-base-dev qt6-image-formats-plugins libzip-dev qpdf ninja-build
+      - run: sudo apt-get update && sudo apt-get install -y qt6-base-dev qt6-image-formats-plugins libzip-dev liblcms2-dev libgs-common qpdf ninja-build
       - run: cmake -S . -B build -G Ninja && cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
+      - run: for f in build/press-*/*.pdf; do qpdf --check "$f" || exit 1; done
       - run: qpdf --check build/wedding.pdf && qpdf --check build/sample.pdf && test "$(qpdf --show-npages build/sample.pdf)" = 4
       - run: QT_QPA_PLATFORM=offscreen build/OmegaPhotobookStudio --smoke
   windows:
@@ -21,7 +22,7 @@ jobs:
           version: '6.8.3'
           arch: win64_msvc2022_64
           cache: true
-      - run: vcpkg install libzip:x64-windows
+      - run: vcpkg install libzip:x64-windows lcms:x64-windows
       - run: cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
       - run: cmake --build build --config Release --parallel 2
       - run: ctest --test-dir build -C Release --output-on-failure

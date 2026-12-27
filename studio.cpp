@@ -1,4 +1,5 @@
 #include "designer.h"
+#include "production.h"
 #include <QtWidgets>
 class Canvas : public QWidget {
 public:
@@ -524,6 +525,115 @@ public:
         },
         "", true);
     action(editMenu, "Crop / caption", [&] { crop(); }, "", true);
+    action(output, "Binding & CMYK production…", [&] { pressDialog(this, b); });
+    for (bool all : {false, true})
+      action(
+          editMenu,
+          all ? "Face-aware crop • album…" : "Face-aware crop • selection",
+          [this, all] {
+            if (!all)
+              require(!sheet().locked && !frame().pinned,
+                      "Unlock the sheet and unpin the frame first.");
+            Book proposed = b;
+            QMap<QString, QList<QRectF>> cache;
+            int found = 0, missed = 0, risk = 0;
+            QList<int> changedSheets;
+            QSet<int> risks;
+            QProgressDialog progress("Finding faces offline…", "Cancel", 0,
+                                     b.sheets.size(), this);
+            progress.setWindowModality(Qt::ApplicationModal);
+            for (int i = 0; i < b.sheets.size(); i++) {
+              progress.setValue(i);
+              if (progress.wasCanceled())
+                return;
+              auto &s = proposed.sheets[i];
+              if (s.locked || (!all && i != canvas->sheet))
+                continue;
+              for (int j = 0; j < s.frames.size(); j++) {
+                auto &f = s.frames[j];
+                if (f.pinned || (!all && j != canvas->selected))
+                  continue;
+                if (all && (f.x != .5 || f.y != .5 || f.zoom != 1))
+                  continue;
+                auto &a = b.assets.constFind(f.asset).value();
+                if (!cache.contains(f.asset))
+                  cache[f.asset] = detectFaces(a.proxy);
+                if (cache[f.asset].empty()) {
+                  missed++;
+                  continue;
+                }
+                if (changedSheets.empty() || changedSheets.last() != i)
+                  changedSheets << i;
+                found++;
+                if (!positionFaces(f, a.pixels, cache[f.asset],
+                                   b.span(i) > b.width ? b.width : 0)) {
+                  risk++;
+                  risks << i;
+                }
+              }
+            }
+            progress.close();
+            if (!found) {
+              QMessageBox::information(
+                  this, "Face-aware crop",
+                  "No faces detected in eligible frames. Try manual cropping.");
+              return;
+            }
+            QDialog review(this);
+            review.setWindowTitle("Review face-aware crops");
+            QVBoxLayout layout(&review);
+            QComboBox list;
+            layout.addWidget(&list);
+            for (auto i : changedSheets)
+              list.addItem(QString("Sheet %1%2")
+                               .arg(i + 1)
+                               .arg(risks.contains(i)
+                                        ? "   •   Check fold or clipping"
+                                        : ""));
+            QLabel preview;
+            layout.addWidget(&preview);
+            QLabel message(
+                QString("Original     /     Proposed    •    %1 frames with "
+                        "faces, %2 with no detection, %3 at risk.\nCheck "
+                        "masks, captions and folds manually. Apply all "
+                        "proposals as one undoable edit?")
+                    .arg(found)
+                    .arg(missed)
+                    .arg(risk));
+            layout.addWidget(&message);
+            auto showPair = [&](int row) {
+              int i = changedSheets[row];
+              int w = b.span(i), h = b.height;
+              QSize size = QSize(w, h).scaled(430, 390, Qt::KeepAspectRatio);
+              QPixmap pair(2 * size.width() + 16, size.height());
+              pair.fill(QColor("#d9dfdc"));
+              QPainter p(&pair);
+              for (int side : {0, 1}) {
+                p.save();
+                p.translate(side * (size.width() + 16), 0);
+                p.scale(double(size.width()) / w, double(size.height()) / h);
+                (side ? proposed : b).draw(p, i, true);
+                if (w > b.width) {
+                  p.setPen(QPen(Qt::gray, 0, Qt::DashLine));
+                  p.drawLine(b.width, 0, b.width, h);
+                }
+                p.restore();
+              }
+              p.end();
+              preview.setPixmap(pair);
+            };
+            connect(&list, &QComboBox::currentIndexChanged, &review, showPair);
+            showPair(0);
+            QDialogButtonBox buttons(QDialogButtonBox::Apply |
+                                     QDialogButtonBox::Cancel);
+            layout.addWidget(&buttons);
+            connect(buttons.button(QDialogButtonBox::Apply),
+                    &QPushButton::clicked, &review, &QDialog::accept);
+            connect(&buttons, &QDialogButtonBox::rejected, &review,
+                    &QDialog::reject);
+            if (review.exec() == QDialog::Accepted)
+              edit([&] { b = proposed; }, true);
+          });
     action(editMenu, "Pin / unpin frame",
            [&] { edit([&] { frame().pinned = !frame().pinned; }); });
     action(

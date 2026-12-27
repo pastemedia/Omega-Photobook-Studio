@@ -1,0 +1,18 @@
+#pragma once
+#include "album.h"
+#include <functional>
+QList<QRectF> detectFaces(const QImage &);
+bool positionFaces(Frame &, QSize, const QList<QRectF> &, int fold);
+struct Binding {
+  enum Kind { Perfect, Case, Layflat, Saddle };
+  Kind kind = Perfect;
+  int caliper = 0, block = 0, board = 0, hinge = 0, wrap = 0, bleed = 3000,
+      adjust = 0;
+  QString spineTitle;
+  int spine(const Book &) const;
+  int coverWidth(const Book &) const;
+  QJsonObject report(const Book &) const;
+};
+void exportPress(const Book &, const Binding &, QString icc, QString dir,
+                 std::function<bool(int, int)> progress = {});
+void pressDialog(QWidget *, const Book &);

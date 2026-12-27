@@ -1,18 +1,36 @@
-# Omega Photobook Studio · 0.2 wedding preview
+# Omega Photobook Studio · 0.3 production preview
 
-Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** No press certification, CMYK conversion, binding compensation or printer calibration is included.
+Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.2.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.3.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.2 opens version 1 projects and writes schema 2. Use Save As to retain an original for 0.1.
+**Project compatibility** — Version 0.3 opens version 1 projects and writes schema 2. Use Save As to retain an original for 0.1.
+
+## Face-aware crops
+
+Select a photo frame on the canvas, then use Edit → Face-aware crop • selection. Album mode skips locked sheets, pinned frames and existing non-default crop positions or zoom. Review the original on the left and proposal on the right. Switch sheets in the dropdown and check flagged frames before applying. Undo restores the entire batch.
+
+The embedded [pico](https://github.com/nenadmarkus/pico/tree/6ed0feb156a66965b0383fa0e1f5cf2573239567/core) runtime and facefinder model run locally on upright proxies. The position search keeps zoom fixed and considers padded detections, captions and the fold. Small or turned faces can be missed. Decorative masks require manual review. No face identity or detection data is saved. See pico/PICO-LICENSE.txt.
+
+## Binding and print output
+
+Use Export → Binding & CMYK production. The calculator excludes both covers, counts two interior pages per leaf and uses millimetres. Measure materials first.
+
+- Perfect and case binding use either leaf count × sheet caliper or the measured block. Layflat requires the measured block. Add twice the board thickness and the signed supplier adjustment. Case binding requires boards.
+- Cover trim width equals two page widths plus spine, two hinges and two turn-ins. Height equals page height plus two turn-ins. Back is left, front right. The panel size is the page trim. Hinges and turn-ins use the front theme paper color. No automatic board overhang. Spine lettering needs at least 5 mm.
+- Saddle stitch has no spine and requires a multiple of four interior pages. Interior PDFs are in reading order, with whole spreads for layflat. Imposition and creep are external.
+
+Select a trusted, licensed CMYK printer ICC profile and confirm the settings. Resolve blank sheets and images under 250 effective ppi. Choose a parent directory without an existing Omega-CMYK folder. It receives cover.pdf, interior.pdf and job.json with calculated dimensions in micrometres, hashes and processing settings. Settings apply only to this job. The editor keeps originals unchanged.
+
+Output is 300 ppi raster PDF with embedded ICCBased CMYK, explicit trim and bleed boxes, and edge-repeated bleed. LittleCMS converts the sRGB rendering with relative colorimetric intent and black point compensation. Untagged images are assumed sRGB. Black text is profile-converted, with no K-only guarantee. No PDF/X certification, spot channels or vector text. Maximum 80 megapixels per sheet. Verify ink limits, typography, trim, folds and color on a physical bound sample before production.
 
 ## Design a wedding album
 
 - Select photographs with Shift or Ctrl. Use **Assign event** for chapters such as Ceremony and Reception. Chapters appear in order of first import. Untagged photos form one group. Star favorite photos to favor larger frames.
 - Choose a blank cover or spread and select photos in the library. **Wedding templates** (Ctrl+T) previews matching arrangements. On a populated sheet it reflows the existing photos. Choose from 10 cover and 24 interior treatments across four palettes. Enter names and a date or location. Choose a thumbnail, inspect the actual crop, then apply. Untouched originals remain embedded. Use Crop / caption to refine positions.
-- **Auto design** (Ctrl+Shift+D) compares Minimal, Story and Editorial density targets. Switch the preset to regenerate the preview. Inspect each sheet in the filmstrip. Choose import order or filename order within events. Slot assignment may rearrange photos within one spread. Variation nudges competing layouts. Allow photos across the fold only for appropriate binding. No automatic face detection is performed.
+- **Auto design** (Ctrl+Shift+D) compares Minimal, Story and Editorial density targets. Switch the preset to regenerate the preview. Inspect each sheet in the filmstrip. Choose import order or filename order within events. Slot assignment may rearrange photos within one spread. Variation nudges competing layouts. Allow photos across the fold only for appropriate binding. Run the separate face-aware crop command after approving the draft.
 - **Use unused photos only** fills available blanks and adds spreads as needed. Rebuild replaces ordinary interiors, consolidating repeats. Both modes protect covers, locked sheets and spreads containing pinned photos, titles, captions or custom crops. Review the preview and confirm once to create one undo operation. Manual removal or subsequent edits can change the design.
 - Layout scoring combines crop loss, effective resolution, favorite prominence, order and repeated motif penalties. A subset solver matches photos to slots, then dynamic programming groups adjacent photos within each chapter. The book stores the resulting frame geometry, style, event tags and favorites. Preview and proof share the same renderer.
 
@@ -28,7 +46,7 @@ Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Nat
 
 ## Build and test
 
-Use C++20, CMake 3.22+, Qt 6 Widgets and libzip with its CMake configuration. On Debian 13 install qt6-base-dev, qt6-image-formats-plugins, libzip-dev, ninja-build and qpdf. On Windows use Visual Studio 2022 x64, Qt 6.8.3 MSVC, vcpkg libzip:x64-windows and the vcpkg toolchain as shown in the workflow.
+Use C++20, CMake 3.22+, Qt 6 Widgets and libzip with its CMake configuration. On Debian 13 install qt6-base-dev, qt6-image-formats-plugins, libzip-dev, liblcms2-dev, ninja-build and qpdf. On Windows use Visual Studio 2022 x64, Qt 6.8.3 MSVC, vcpkg libzip:x64-windows lcms:x64-windows and the vcpkg toolchain as shown in the workflow.
 
 ```sh
 cmake -S . -B build -G Ninja
@@ -50,8 +68,8 @@ omega-photobook-cli export album.ophoto --preset lab-spreads --output delivery
 ## Constraints and remaining work
 
 - v2 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. A single local recovery snapshot is attempted every minute when dirty. Run one editor instance at a time.
-- Automatic event detection, culling, numerical ratings, free transforms, face-aware crops, linked files, a durable edit journal, a disk catalog and bounded background workers remain pending. Larger libraries and high-resolution exports can block the UI. Qt uses installed fonts and local image plugins.
-- This is a proof workflow. Add measured lab profiles, approval invalidation, bleed, cover/spine geometry, colour management and independent validation before any production pilot. Validate on Windows and low-memory hardware. Complete distribution notices, dependency audit, SBOM, signed installer and operator acceptance before release.
+- Automatic event detection, culling, numerical ratings, free transforms, linked files, a durable edit journal, a disk catalog and bounded background workers remain pending. Larger libraries and high-resolution exports can block the UI. Qt uses installed fonts and local image plugins.
+- This is a proof workflow. Complete shop profile calibration, revision approval locking and independent standards validation before any production pilot. Validate on Windows and low-memory hardware. Complete distribution notices, dependency audit, SBOM, signed installer and operator acceptance before release.
 
 ## Source and license
 

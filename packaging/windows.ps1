@@ -14,6 +14,7 @@ $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | S
 if (!$crt) { throw 'No x64 C++ runtime' }
 Copy-Item "$($crt.FullName)\*.dll" stage -Force
 Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\share\libzip\copyright" stage/libzip-LICENSE.txt
+Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\share\lcms\copyright" stage/lcms-LICENSE.txt
 & $compiler "/DStudioVersion=$version" packaging/studio.iss
 if ($LASTEXITCODE) { throw 'Installer compilation failed' }
 $setup = (Get-Item "installer\*-Setup.exe").FullName
