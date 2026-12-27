@@ -304,7 +304,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
   QComboBox type, mode;
   QTextEdit text;
   text.setAcceptRichText(false);
-  QSpinBox points;
+  QDoubleSpinBox points;
   QPushButton color;
   type.addItems({"Heading", "Subheading", "Paragraph", "Rectangle", "Ellipse",
                  "Triangle", "Rounded rectangle", "Line"});
@@ -361,10 +361,10 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
           f.setForeground(c);
         } else if (label == "Size") {
           bool ok;
-          int pt = QInputDialog::getInt(
+          double pt = QInputDialog::getDouble(
               &d, "Inline size", "Points",
-              old.fontPointSize() ? int(old.fontPointSize()) : points.value(),
-              1, 500, 1, &ok);
+              old.fontPointSize() ? old.fontPointSize() : points.value(), .01,
+              500, 2, &ok);
           if (!ok)
             return;
           f.setFontPointSize(pt);
@@ -380,7 +380,9 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
     text.setPlaceholderText("Select words to style, or type here…");
     text.setMaximumHeight(110);
     form.addRow(&text);
-    points.setRange(1, 500);
+    points.setRange(.01, 500);
+    points.setSingleStep(.25);
+    points.setDecimals(2);
     points.setValue(e.points);
     form.addRow("Type / stroke (pt)", &points);
     auto update = [&, bar] {
@@ -494,7 +496,8 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
     };
     for (auto box : {&type, &weight, &align, &vertical})
       QObject::connect(box, &QComboBox::currentIndexChanged, &d, update);
-    for (auto n : {&tracking, &leading, &points})
+    QObject::connect(&points, &QDoubleSpinBox::valueChanged, &d, update);
+    for (auto n : {&tracking, &leading})
       QObject::connect(n, &QSpinBox::valueChanged, &d, update);
     for (auto n : fields)
       QObject::connect(n, &QDoubleSpinBox::valueChanged, &d, update);
@@ -539,7 +542,8 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
     if (object) {
       e.layer.angle = angle.value();
       e.type = type.currentIndex();
-      e.points = points.value();
+      if (qAbs(e.points - points.value()) > .005)
+        e.points = points.value();
       e.runs = inlineFormats(text);
       e.text = text.toPlainText();
       if (e.type < 3 && e.text.trimmed().isEmpty()) {

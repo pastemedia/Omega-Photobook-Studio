@@ -150,19 +150,21 @@ QStringList Book::check(int ppi) const {
     if (!visible)
       issues << QString("Sheet %1 is blank").arg(i + 1);
     for (auto &e : s.elements)
-      require(e.type >= 0 && e.type <= 7 && e.points >= 1 && e.points <= 500 &&
-                  e.color.isValid() && e.rect.isValid() &&
+      require(e.type >= 0 && e.type <= 7 && e.points >= .01 &&
+                  e.points <= 500 && e.color.isValid() && e.rect.isValid() &&
                   QRect(0, 0, span(i), height).contains(e.rect),
               "Invalid element");
     for (auto &e : s.elements)
       if (!s.hidden(e.layer) && e.type < 3 && !drawType(nullptr, e))
         issues << QString("Sheet %1: text overflows its box").arg(i + 1);
     for (int k : s.stack())
-      if (k && !s.hidden(s.layer(k)) && s.layer(k).angle != 0) {
+      if (k && !s.hidden(s.layer(k)) &&
+          (s.layer(k).angle != 0 || s.layer(k).shear != 0)) {
         auto r = s.bounds(k);
         QRectF area(0, 0, span(i), height);
         if (!area.adjusted(-1, -1, 1, 1)
-                 .contains(rotation(r, s.layer(k).angle).mapRect(QRectF(r))))
+                 .contains(rotation(r, s.layer(k).angle, s.layer(k).shear)
+                               .mapRect(QRectF(r))))
           issues << QString(
                         "Sheet %1: rotated artwork crosses the outside edge")
                         .arg(i + 1);
@@ -299,7 +301,7 @@ void Book::draw(QPainter &p, int i, bool preview) const {
       continue;
     p.save();
     if (key)
-      p.setTransform(rotation(s.bounds(key), layer.angle), true);
+      p.setTransform(rotation(s.bounds(key), layer.angle, layer.shear), true);
     if (key > 0) {
       const auto &f = s.frames[key - 1];
       composite(preview, p, f.rect, f.fade, [&](QPainter &p) {

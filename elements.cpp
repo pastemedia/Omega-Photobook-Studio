@@ -70,11 +70,12 @@ QList<int> Spread::stack(bool includeFolders) const {
   visit(visit, 0);
   return order;
 }
-QTransform rotation(QRect r, double angle) {
+QTransform rotation(QRect r, double angle, double shear) {
   QTransform t;
   auto c = QRectF(r).center();
   t.translate(c.x(), c.y());
   t.rotate(angle);
+  t.shear(shear, 0);
   t.translate(-c.x(), -c.y());
   return t;
 }
@@ -83,12 +84,23 @@ bool drawType(QPainter *p, const Element &e, TextInteraction *editing) {
   auto &a = e.font;
   QFont f(a.family.isEmpty() ? (e.type == 0 ? "Georgia" : "Segoe UI")
                              : a.family);
-  f.setPixelSize(128);
+  // Use a finer reference for mixed fractional runs. Bound the largest
+  // glyph when a small base size is paired with large inline lettering.
+  double largest = e.points;
+  bool finer = false;
+  for (auto &run : e.runs) {
+    double pt = run.format.fontPointSize();
+    largest = qMax(largest, pt);
+    finer |=
+        pt > 0 && (pt != std::floor(pt) || e.points != std::floor(e.points));
+  }
+  const int em = qBound(1, int(4096 * e.points / largest), finer ? 1024 : 128);
+  f.setPixelSize(em);
   f.setWeight(QFont::Weight(a.weight ? a.weight : (e.type == 0 ? 700 : 400)));
   f.setItalic(a.italic);
   f.setUnderline(a.underline);
-  f.setLetterSpacing(QFont::AbsoluteSpacing, 128. * a.tracking / 1000);
-  double k = e.points * 25400. / 72 / 128, w = e.rect.width() / k,
+  f.setLetterSpacing(QFont::AbsoluteSpacing, double(em) * a.tracking / 1000);
+  double k = e.points * 25400. / 72 / em, w = e.rect.width() / k,
          h = e.rect.height() / k;
   QString str = e.text;
   str.replace('\n', QChar::LineSeparator);
@@ -105,7 +117,7 @@ bool drawType(QPainter *p, const Element &e, TextInteraction *editing) {
     if (pt > 0) {
       run.format.clearProperty(QTextFormat::FontPointSize);
       run.format.setProperty(QTextFormat::FontPixelSize,
-                             qMax(1, qRound(128 * pt / e.points)));
+                             qBound(1, qRound(em * pt / e.points), 4096));
     }
   }
   text.setFormats(formats);
@@ -119,7 +131,7 @@ bool drawType(QPainter *p, const Element &e, TextInteraction *editing) {
     l.setPosition({0, y});
     total = y + l.height();
     y += l.height() * a.leading / 100.;
-    if (!editing && y > h + 256)
+    if (!editing && y > h + 2 * em)
       break;
   }
   text.endLayout();
@@ -165,27 +177,28 @@ QRect folderBounds(const Spread &s, int folder) {
     if (!id || !s.ancestors(s.layer(id)).contains(folder))
       continue;
     auto r = s.bounds(id);
-    box |= rotation(r, s.layer(id).angle).mapRect(QRectF(r));
+    box |= rotation(r, s.layer(id).angle, s.layer(id).shear).mapRect(QRectF(r));
   }
   return box.toAlignedRect();
 }
 
-// Apply a similarity transform once to each descendant, retaining editable
-// frame crops, local orientation, rich text and the existing folder tree.
+// Decompose the transformed local axes into rotation, shear and frame size.
+// This keeps even tilted frames editable after a nonuniform resize.
 Spread transformFolder(const Spread &s, int folder, QRect target,
                        double degrees, QRect paper) {
   require(s.folders.contains(folder) && !s.fixed(folder),
           "Unlock this folder first.");
   auto src = folderBounds(s, folder);
   require(src.isValid() && target.isValid(), "Choose a folder with artwork.");
-  double scale = double(target.width()) / src.width();
-  require(qAbs(target.height() - src.height() * scale) <= 1.5,
-          "Resize the folder proportionally.");
+  double sx = double(target.width()) / src.width(),
+         sy = double(target.height()) / src.height();
+  if (qAbs(target.height() - src.height() * sx) < 0.501)
+    sy = sx;
   QTransform t;
   auto center = QRectF(target).center(), pivot = QRectF(src).center();
   t.translate(center.x(), center.y());
   t.rotate(degrees);
-  t.scale(scale, scale);
+  t.scale(sx, sy);
   t.translate(-pivot.x(), -pivot.y());
   Spread result = s;
   for (int id : s.stack()) {
@@ -194,27 +207,41 @@ Spread transformFolder(const Spread &s, int folder, QRect target,
     require(id != 0, "Move the fixed template title out of the folder first.");
     require(!s.fixed(id), "Unlock or unpin all folder members first.");
     auto r = s.bounds(id);
-    auto size = QSizeF(r.size()) * scale;
+    auto &layer = result.layer(id);
+    double w = sx, h = sy;
+    if (sx != sy) {
+      auto rad = qDegreesToRadians(layer.angle);
+      QPointF axis(sx * std::cos(rad), sy * std::sin(rad));
+      QPointF normal =
+          axis * layer.shear + QPointF(-sx * std::sin(rad), sy * std::cos(rad));
+      w = std::hypot(axis.x(), axis.y());
+      h = sx * sy / w;
+      layer.shear = QPointF::dotProduct(axis, normal) / (w * h);
+      require(qAbs(layer.shear) <= 100,
+              "Reduce the difference between width and height.");
+      layer.angle = qRadiansToDegrees(std::atan2(axis.y(), axis.x()));
+    }
+    QSizeF size(r.width() * w, r.height() * h);
     QRectF moved(QPointF(), size);
     moved.moveCenter(t.map(QRectF(r).center()));
     QRect box = moved.toRect();
     require(box.isValid() && paper.contains(box),
             "Keep every frame on the spread.");
-    result.layer(id).angle = std::remainder(s.layer(id).angle + degrees, 360.);
+    layer.angle = std::remainder(layer.angle + degrees, 360.);
     if (id > 0)
       result.frames[id - 1].rect = box;
     else {
       auto &e = result.elements[-1 - id];
       e.rect = box;
       if (e.type < 3 || e.type == 7) {
-        e.points = qRound(e.points * scale);
-        require(e.points >= 1 && e.points <= 500,
-                "Keep text and line sizes between 1 and 500 pt.");
+        e.points *= h;
+        require(e.points >= .01 && e.points <= 500,
+                "Keep text and line sizes between 0.01 and 500 pt.");
         for (auto &run : e.runs)
           if (run.format.fontPointSize() > 0) {
-            double pt = run.format.fontPointSize() * scale;
-            require(pt >= 1 && pt <= 500,
-                    "Keep inline sizes between 1 and 500 pt.");
+            double pt = run.format.fontPointSize() * h;
+            require(pt >= .01 && pt <= 500,
+                    "Keep inline sizes between 0.01 and 500 pt.");
             run.format.setFontPointSize(pt);
           }
       }

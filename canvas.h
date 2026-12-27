@@ -135,7 +135,8 @@ public:
     return QWidget::eventFilter(object, event);
   }
   QPointF textPoint(QPointF pt) const {
-    return rotation(draft.rect, -draft.layer.angle)
+    return rotation(draft.rect, draft.layer.angle, draft.layer.shear)
+        .inverted()
         .map(view.inverted().map(pt));
   }
   void placeCaret(QPointF pt, bool extend) {
@@ -281,7 +282,7 @@ public:
                           b.bottomLeft(),
                           {b.left(), c.y()},
                           {c.x(), b.top() - 23 / view.m11()}};
-    auto t = rotation(r, a);
+    auto t = rotation(r, a, key() ? page().layer(key()).shear : 0);
     for (auto &pt : pts)
       pt = view.map(t.map(pt));
     return pts;
@@ -292,7 +293,7 @@ public:
       if (!box.isValid() || page().fixed(folder))
         return -1;
       auto points = grips(box, 0);
-      for (int i = 8; i >= 0; i -= 2)
+      for (int i = 8; i >= 0; --i)
         if (QLineF(pos, points[i]).length() < 8)
           return i;
       return -1;
@@ -340,12 +341,13 @@ public:
         preview.sheets[sheet] =
             transformFolder(page(), folder, ghost, angle, paper());
         preview.draw(p, sheet, true);
-        feedback = handle == 8 ? QString::number(angle, 'f', 1) + "°"
-                   : handle >= 0
-                       ? QString::number(
-                             100. * ghost.width() / original.width(), 'f', 1) +
-                             "%"
-                       : QString("Move group");
+        feedback =
+            handle == 8 ? QString::number(angle, 'f', 1) + "°"
+            : handle >= 0
+                ? QString("W %1%   ×   H %2%")
+                      .arg(100. * ghost.width() / original.width(), 0, 'f', 1)
+                      .arg(100. * ghost.height() / original.height(), 0, 'f', 1)
+                : QString("Move group");
       } catch (const std::exception &ex) {
         invalid = true;
         feedback = QString::fromUtf8(ex.what());
@@ -432,7 +434,8 @@ public:
     p.drawText(2, 13, units[book->unit]);
     if (typing) {
       placeTextBar();
-      p.setTransform(rotation(draft.rect, draft.layer.angle) * view);
+      p.setTransform(
+          rotation(draft.rect, draft.layer.angle, draft.layer.shear) * view);
       p.setPen(QPen(QColor("#14998b"), 0));
       p.setBrush(Qt::NoBrush);
       p.drawRect(draft.rect);
@@ -457,7 +460,7 @@ public:
         p.setPen(QPen(edge, 1.5));
         p.setBrush(Qt::white);
         p.drawLine(pts[1], pts[8]);
-        for (int i = 0; i < 8; i += folder ? 2 : 1)
+        for (int i = 0; i < 8; ++i)
           p.drawRect(QRectF(pts[i] - QPointF(4, 4), QSizeF(8, 8)));
         p.setBrush(QColor("#f7b457"));
         p.drawEllipse(pts[8], 5, 5);
@@ -483,7 +486,10 @@ public:
     for (int k : page().stack())
       if (k && (!photosOnly || k > 0) && !page().hidden(page().layer(k))) {
         auto r = page().bounds(k);
-        if (QRectF(r).contains(rotation(r, -page().layer(k).angle).map(pos)))
+        if (QRectF(r).contains(
+                rotation(r, page().layer(k).angle, page().layer(k).shear)
+                    .inverted()
+                    .map(pos)))
           chosen = k;
       }
     return chosen;
@@ -596,10 +602,14 @@ public:
     auto screen = e->position(), pos = view.inverted().map(screen);
     if (!(e->buttons() & Qt::LeftButton)) {
       int g = grip(screen);
-      setCursor(g == 8               ? Qt::OpenHandCursor
-                : g >= 0             ? Qt::CrossCursor
-                : nearLine(pos) >= 0 ? Qt::SizeAllCursor
-                                     : Qt::ArrowCursor);
+      setCursor(g == 8                         ? Qt::OpenHandCursor
+                : folder && (g == 1 || g == 5) ? Qt::SizeVerCursor
+                : folder && (g == 3 || g == 7) ? Qt::SizeHorCursor
+                : folder && (g == 0 || g == 4) ? Qt::SizeFDiagCursor
+                : folder && (g == 2 || g == 6) ? Qt::SizeBDiagCursor
+                : g >= 0                       ? Qt::CrossCursor
+                : nearLine(pos) >= 0           ? Qt::SizeAllCursor
+                                               : Qt::ArrowCursor);
       return;
     }
     if (drawing) {
@@ -635,7 +645,8 @@ public:
           initial + QLineF(c, start).angle() - QLineF(c, pos).angle(), 360.);
       if (e->modifiers() & Qt::ShiftModifier)
         angle = 15 * qRound(angle / 15);
-    } else if (folder && handle >= 0) {
+    } else if (folder && handle >= 0 && handle % 2 == 0 &&
+               !e->modifiers().testFlag(Qt::ShiftModifier)) {
       // Project the pointer onto the diagonal from the stationary corner.
       auto points = grips(original, 0);
       auto anchor = view.inverted().map(points[(handle + 4) % 8]);
@@ -654,7 +665,11 @@ public:
       update();
       return;
     } else if (handle >= 0) {
-      auto local = rotation(original, -initial).map(pos);
+      auto local = folder
+                       ? pos
+                       : rotation(original, initial, page().layer(key()).shear)
+                             .inverted()
+                             .map(pos);
       double min = 8 / view.m11();
       if (handle == 0 || handle >= 6)
         r.setLeft(qMin(local.x(), r.right() - min));
@@ -664,14 +679,16 @@ public:
         r.setTop(qMin(local.y(), r.bottom() - min));
       if (handle >= 4 && handle <= 6)
         r.setBottom(qMax(local.y(), r.top() + min));
-      if ((e->modifiers() & Qt::ShiftModifier) && handle % 2 == 0) {
+      if (!folder && (e->modifiers() & Qt::ShiftModifier) && handle % 2 == 0) {
         double height = r.width() * original.height() / original.width();
         if (handle == 0 || handle == 2)
           r.setTop(r.bottom() - height);
         else
           r.setBottom(r.top() + height);
       }
-      r.moveCenter(rotation(original, initial).map(r.center()));
+      if (!folder)
+        r.moveCenter(rotation(original, initial, page().layer(key()).shear)
+                         .map(r.center()));
     } else {
       r.translate(pos - start);
       if (book->snap && !(e->modifiers() & Qt::AltModifier)) {

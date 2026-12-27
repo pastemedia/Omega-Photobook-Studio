@@ -376,6 +376,28 @@ class Studio : public QMainWindow {
     if (cmd != "Delete")
       focusLayer(next);
   }
+  void arrange() {
+    QList<int> ids;
+    for (int n = 0; n < layers->count(); ++n)
+      if (layers->item(n)->isSelected())
+        ids << rowKey(n);
+    require(!ids.empty(),
+            "Select artwork in Layers. Ctrl-click to select several rows.");
+    int row = layers->currentRow();
+    int key = row >= 0 && ids.contains(rowKey(row)) ? rowKey(row) : ids.first();
+    QString name;
+    for (int n = 0; n < layers->count(); ++n)
+      if (rowKey(n) == key)
+        name = layers->item(n)->text().simplified();
+    auto proposal = arrangeDialog(this, b, canvas->sheet, ids, key, name);
+    if (!proposal)
+      return;
+    edit([&] { sheet() = *proposal; });
+    focusLayer(key);
+    for (int n = 0; n < layers->count(); ++n)
+      if (ids.contains(rowKey(n)))
+        layers->item(n)->setSelected(true);
+  }
   void addLayers(QVBoxLayout *panel) {
     auto top = new QHBoxLayout;
     top->addWidget(new QLabel("<b>LAYERS</b>"));
@@ -408,6 +430,15 @@ class Studio : public QMainWindow {
       connect(btn, &QPushButton::clicked, this,
               [this, name] { run([&] { layerAction(name); }); });
     }
+    auto align = new QPushButton("Align && distribute…");
+    align->setToolTip(
+        "Ctrl-click layers to arrange them together • Ctrl+Shift+A");
+    align->setStyleSheet(
+        "QPushButton{background:#226253;color:white;padding:7px;border-radius:"
+        "5px} QPushButton:hover{background:#13493d}");
+    buttons->addWidget(align, 3, 0, 1, 3);
+    connect(align, &QPushButton::clicked, this,
+            [this] { run([this] { arrange(); }); });
     layers->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(layers, &QWidget::customContextMenuRequested, this,
             [this](QPoint pt) {
@@ -852,8 +883,9 @@ public:
     connect(layers, &QListWidget::currentRowChanged, this, [this, help](int n) {
       int k = n < 0 ? 0 : rowKey(n);
       help->setText(
-          k >= Spread::folderBase ? "Corners resize   •   Amber rotates   •   "
-                                    "Ctrl+E for precise values"
+          k >= Spread::folderBase
+              ? "Edges stretch   •   Shift frees corners   •   "
+                "Ctrl+E for precise values"
           : k < 0 && sheet().elements[-1 - k].type < 3
               ? "Double-click or F2 to type   •   Ctrl+E for typography"
               : "Wheel to zoom   •   Space + drag to pan");
@@ -1285,6 +1317,7 @@ public:
             edit([&] { b = next; });
         },
         "Ctrl+L");
+    tool("Align", "⇥", [this] { arrange(); }, "Ctrl+Shift+A");
     auto inspect = [this](int insert) {
       if (insert < 0 && canvas->folder) {
         int folder = canvas->folder;
@@ -1294,15 +1327,38 @@ public:
         QDialog dialog(this);
         dialog.setWindowTitle("Transform group");
         QFormLayout form(&dialog);
-        QDoubleSpinBox scale, turn;
+        QCheckBox linked("Keep proportions");
+        linked.setChecked(true);
+        QDoubleSpinBox scale, heightScale, turn;
+        heightScale.setRange(1, 1000);
+        heightScale.setValue(100);
+        heightScale.setSuffix(" %");
+        heightScale.setEnabled(false);
         scale.setRange(1, 1000);
         scale.setValue(100);
         scale.setSuffix(" %");
         turn.setRange(-360, 360);
         turn.setSuffix("°");
         turn.setSingleStep(15);
-        form.addRow("Scale proportionally", &scale);
+        form.addRow("Width", &scale);
+        form.addRow("Height", &heightScale);
+        form.addRow(&linked);
+        connect(&linked, &QCheckBox::toggled, &dialog, [&](bool on) {
+          heightScale.setEnabled(!on);
+          if (on)
+            heightScale.setValue(scale.value());
+        });
+        connect(&scale, &QDoubleSpinBox::valueChanged, &dialog,
+                [&](double value) {
+                  if (linked.isChecked())
+                    heightScale.setValue(value);
+                });
         form.addRow("Rotate clockwise by", &turn);
+        QLabel previewImage;
+        previewImage.setFixedSize(330, 176);
+        previewImage.setAlignment(Qt::AlignCenter);
+        previewImage.setStyleSheet("background:#dae5e0;border-radius:6px");
+        form.addRow(&previewImage);
         QLabel dimensions;
         form.addRow(&dimensions);
         QDialogButtonBox buttons(QDialogButtonBox::Ok |
@@ -1316,15 +1372,19 @@ public:
         QRect target;
         auto preview = [&] {
           int width = qMax(1, qRound(source.width() * scale.value() / 100.));
-          target = QRect(0, 0, width,
-                         qMax(1, qRound(double(width) * source.height() /
-                                        source.width())));
+          target = QRect(
+              0, 0, width,
+              qMax(1, qRound(source.height() * heightScale.value() / 100.)));
           target.moveCenter(source.center());
           auto ok = buttons.button(QDialogButtonBox::Ok);
           try {
             auto result = transformFolder(sheet(), folder, target, turn.value(),
                                           canvas->paper());
             auto bounds = folderBounds(result, folder);
+            Book sample = b;
+            sample.sheets[canvas->sheet] = result;
+            previewImage.setPixmap(
+                thumbnail(sample, canvas->sheet, {316, 162}));
             dimensions.setText(
                 QString("Centered   •   %1 × %2 %3")
                     .arg(bounds.width() / factor(b.unit), 0, 'f', 2)
@@ -1332,11 +1392,12 @@ public:
                     .arg(units[b.unit]));
             ok->setEnabled(true);
           } catch (const std::exception &e) {
+            previewImage.clear();
             dimensions.setText(QString::fromUtf8(e.what()));
             ok->setEnabled(false);
           }
         };
-        for (auto field : {&scale, &turn})
+        for (auto field : {&scale, &heightScale, &turn})
           connect(field, &QDoubleSpinBox::valueChanged, &dialog, preview);
         preview();
         if (dialog.exec() == QDialog::Accepted)

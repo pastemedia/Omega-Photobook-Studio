@@ -27,6 +27,7 @@ struct Layer {
   bool hidden = false, locked = false;
   double angle = 0;
   int parent = 0;
+  double shear = 0;
 };
 struct Typography {
   QString family;
@@ -38,7 +39,7 @@ struct Element {
   QRect rect;
   QString text;
   QColor color = QColor("#163e39");
-  int points = 24;
+  double points = 24;
   Fade fade;
   Layer layer{"", 2};
   Typography font;
@@ -115,7 +116,26 @@ struct Spread {
            (k > 0 && k < folderBase && frames[k - 1].pinned);
   }
 };
-QTransform rotation(QRect, double);
+QTransform rotation(QRect, double, double shear = 0);
+enum class Arrange {
+  Start,
+  Center,
+  End,
+  Centers,
+  Gaps,
+  Starts,
+  Ends,
+  FixedGap
+};
+struct Arrangement {
+  Arrange mode = Arrange::Start;
+  bool vertical = false;
+  std::optional<QRectF> area;
+  std::optional<int> key;
+  double gap = 0;
+};
+QRectF visualBounds(const Spread &, int);
+Spread arrangeLayers(const Spread &, QList<int>, Arrangement, QRect paper);
 struct TextInteraction {
   int cursor = 0, anchor = 0;
   std::optional<QPointF> hit;

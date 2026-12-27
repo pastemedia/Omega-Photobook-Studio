@@ -5,8 +5,8 @@ QJsonObject metadata(const Spread &s) {
   QJsonArray layers, lines, fonts;
   for (int i = -int(s.elements.size()); i <= s.frames.size(); i++) {
     auto &l = s.layer(i);
-    layers.append(
-        QJsonArray{l.name, l.z, l.hidden, l.locked, l.angle, l.parent});
+    layers.append(QJsonArray{l.name, l.z, l.hidden, l.locked, l.angle, l.parent,
+                             l.shear});
   }
   for (auto &e : s.elements) {
     auto &t = e.font;
@@ -57,12 +57,17 @@ void restore(Spread &s, QJsonObject o) {
   int i = -int(s.elements.size());
   for (auto item : layers) {
     auto a = item.toArray();
-    require((a.size() == 5 || a.size() == 6) && a[2].isBool() &&
-                a[3].isBool() && qAbs(a[4].toDouble(999)) <= 360,
+    require((a.size() >= 5 && a.size() <= 7) && a[2].isBool() &&
+                a[3].isBool() && qAbs(a[4].toDouble(999)) <= 360 &&
+                (a.size() < 7 || qAbs(a[6].toDouble(999)) <= 100),
             "Invalid layer");
-    s.layer(i++) = {a[0].toString(), a[1].toInt(),
-                    a[2].toBool(),   a[3].toBool(),
-                    a[4].toDouble(), a.size() == 6 ? a[5].toInt(-1) : 0};
+    s.layer(i++) = {a[0].toString(),
+                    a[1].toInt(),
+                    a[2].toBool(),
+                    a[3].toBool(),
+                    a[4].toDouble(),
+                    a.size() >= 6 ? a[5].toInt(-1) : 0,
+                    a.size() == 7 ? a[6].toDouble() : 0};
   }
   i = 0;
   for (auto item : fonts) {
@@ -78,7 +83,7 @@ void restore(Spread &s, QJsonObject o) {
         double pt = r[5].toDouble(-1);
         require(start >= end && len > 0 && len <= e.text.size() - start &&
                     weight >= 1 && weight <= 1000 &&
-                    (pt == 0 || (pt >= 1 && pt <= 500)),
+                    (pt == 0 || (pt >= .01 && pt <= 500)),
                 "Invalid inline format");
         end = start + len;
         QTextCharFormat f;
@@ -188,7 +193,7 @@ void Book::save(QString path) const {
                                {"event", a.event}});
   }
   auto json =
-      QJsonDocument(QJsonObject{{"version", 5},
+      QJsonDocument(QJsonObject{{"version", 6},
                                 {"view", QJsonArray{unit, spacing, margin, grid,
                                                     guides, snap}},
                                 {"widthUm", width},
@@ -262,7 +267,7 @@ Book Book::open(QString path) {
   b.width = obj["widthUm"].toInt();
   b.height = obj["heightUm"].toInt();
   int version = obj["version"].toInt();
-  require((version >= 1 && version <= 5) && b.width >= 50000 &&
+  require((version >= 1 && version <= 6) && b.width >= 50000 &&
               b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
               obj["library"].isArray(),
           "Unsupported book");
@@ -328,7 +333,7 @@ Book Book::open(QString path) {
             a["type"].toInt(-1),
             QRect(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt()),
             a["text"].toString(), QColor(a["color"].toString()),
-            a["points"].toInt(), fade(a["fade"])});
+            a["points"].toDouble(), fade(a["fade"])});
       }
     }
     for (auto value : o["frames"].toArray()) {

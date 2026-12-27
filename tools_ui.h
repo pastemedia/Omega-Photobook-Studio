@@ -11,3 +11,5 @@ QPixmap thumbnail(const Book &, int, QSize);
 class QTextEdit;
 QList<QTextLayout::FormatRange> inlineFormats(const QTextEdit &);
 void loadText(QTextEdit &, const Element &);
+std::optional<Spread> arrangeDialog(QWidget *, const Book &, int,
+                                    const QList<int> &, int, QString);

@@ -294,6 +294,112 @@ int main(int argc, char **argv) {
                 label.runs.last().format.fontItalic(),
             "On-canvas save");
     saved.proof("composition.pdf", true);
+    canvas.select(root);
+    auto prior = canvas.groupBox();
+    auto handles = canvas.grips(prior, 0);
+    drag(handles[3], handles[3] + QPointF(50, 0));
+    auto after = canvas.groupBox();
+    require(after.width() > prior.width() + 20000 &&
+                qAbs(after.height() - prior.height()) < 4 &&
+                qAbs(card.layer(-1).shear) > .01,
+            "Independent group width");
+    handles = canvas.grips(after, 0);
+    drag(handles[4], handles[4] + QPointF(-35, 20), Qt::ShiftModifier);
+    auto free = canvas.groupBox();
+    require(free.width() < after.width() && free.height() > after.height(),
+            "Free corner resize");
+    auto letter = card.elements[1];
+    auto mid = canvas.view.map(QRectF(letter.rect).center());
+    require(canvas.hit(mid) == -2, "Transformed text hit");
+    canvas.select(-2);
+    canvas.beginText(mid);
+    require(canvas.typing, "Sheared canvas text");
+    canvas.finishText(false);
+    card.elements[1].points = 38.75;
+    card.elements[1].runs.first().format.setFontPointSize(26.25);
+    card.elements.append(
+        Element{7, {50000, 185000, 300000, 5000}, "", Qt::black, .35});
+    transformed.save("fractional.ophoto");
+    auto fraction = Book::open("fractional.ophoto");
+    auto &reopened = fraction.sheets.at(1);
+    require(reopened.elements[1].points == 38.75 &&
+                reopened.elements[2].points == .35 &&
+                reopened.elements[1].runs.first().format.fontPointSize() ==
+                    26.25 &&
+                qFuzzyCompare(reopened.layer(-2).shear, card.layer(-2).shear),
+            "Fractional size or transform lost");
+    fraction.proof("fractional.pdf", true);
+
+    Book layout;
+    auto &items = layout.sheets[1];
+    items.elements.append(
+        Element{3, {20000, 45000, 50000, 70000}, "", QColor("#214e45")});
+    items.elements.append(
+        Element{4, {90000, 67000, 70000, 70000}, "", QColor("#d67a48")});
+    items.elements.append(
+        Element{6, {290000, 29000, 110000, 96000}, "", QColor("#805156")});
+    QList<int> ids{-1, -2, -3};
+    Arrangement op;
+    auto applyLayout = [&] {
+      return arrangeLayers(items, ids, op, canvas.paper());
+    };
+    op.mode = Arrange::Gaps;
+    auto gaps = applyLayout();
+    require(gaps.bounds(-2).x() == 145000, "Equal gaps");
+    op.mode = Arrange::Centers;
+    require(applyLayout().bounds(-2).x() == 160000, "Distribute centers");
+    op.mode = Arrange::FixedGap;
+    op.gap = 2500;
+    require(applyLayout().bounds(-3).x() == 145000, "Fixed gaps");
+    op.mode = Arrange::End;
+    op.vertical = true;
+    op.area = QRectF(5000, 5000, 410000, 200000);
+    require(applyLayout().bounds(-2).bottom() == 204999, "Align to margin");
+    op.area.reset();
+    op.key = -2;
+    op.mode = Arrange::Center;
+    items.layer(-2).locked = true;
+    require(applyLayout().bounds(-1).y() == 67000, "Locked reference layer");
+    op.key = -1;
+    blocked = false;
+    try {
+      applyLayout();
+    } catch (const std::exception &) {
+      blocked = true;
+    }
+    require(blocked, "Moved locked selection");
+    items.layer(-2).locked = false;
+    QTimer::singleShot(150, [] {
+      auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog)
+        return;
+      for (auto button : dialog->findChildren<QPushButton *>())
+        if (button->accessibleName() == "Align Top")
+          button->click();
+      for (auto button : dialog->findChildren<QPushButton *>())
+        if (button->text() == "Keep step")
+          button->click();
+      for (auto button : dialog->findChildren<QPushButton *>())
+        if (button->accessibleName() == "Horizontal Equal gaps")
+          button->click();
+      dialog->grab().save("arrange.png");
+      dialog->accept();
+    });
+    auto proposed = arrangeDialog(nullptr, layout, 1, ids, -1, "Green");
+    require(proposed && proposed->bounds(-2).x() == gaps.bounds(-2).x() &&
+                proposed->bounds(-2).y() == 29000,
+            "Alignment dialog");
+    items.folders[root] = {"Pair", 2};
+    items.layer(-1).parent = items.layer(-2).parent = root;
+    items.layer(-2).angle = 25;
+    op = {};
+    op.mode = Arrange::End;
+    op.area = canvas.paper();
+    auto grouped = arrangeLayers(items, {root}, op, canvas.paper());
+    require(qAbs(folderBounds(grouped, root).right() -
+                 canvas.paper().right()) <= 1 &&
+                grouped.bounds(-2).x() - grouped.bounds(-1).x() == 70000,
+            "Folder alignment changed spacing");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();
