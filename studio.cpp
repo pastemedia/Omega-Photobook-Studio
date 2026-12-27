@@ -85,6 +85,27 @@ static QIcon commandIcon(const QString &name) {
 #include "canvas.h"
 class Studio : public QMainWindow {
   Book b;
+  std::optional<ArtworkClip> clipboard;
+  QAction *pasteAction = nullptr, *pasteHere = nullptr;
+  void copySelection() {
+    clipboard = copyArtwork(sheet(), canvas->ids());
+    pasteAction->setEnabled(true);
+    pasteHere->setEnabled(true);
+    statusBar()->showMessage(
+        QString("Copied %1 layer(s)   •   Choose a spread and press Ctrl+V")
+            .arg(clipboard->roots.size()),
+        4500);
+  }
+  void pasteSelection(const ArtworkClip &clip, bool inPlace = false) {
+    auto pasted = pasteArtwork(clip, sheet(), canvas->paper(), inPlace);
+    edit([&] { sheet() = pasted.sheet; });
+    canvas->selectIds(pasted.ids);
+    canvas->setFocus();
+    statusBar()->showMessage(pasted.reduced
+                                 ? "Pasted and scaled to fit this spread"
+                                 : "Pasted artwork   •   Ctrl+Z to undo",
+                             4000);
+  }
   QString file, recovery;
   bool dirty = false;
   QList<Book> past, future;
@@ -234,6 +255,10 @@ class Studio : public QMainWindow {
     }
   }
   void layerAction(QString cmd) {
+    if (cmd == "Copy" && canvas->collective()) {
+      pasteSelection(copyArtwork(sheet(), canvas->ids()));
+      return;
+    }
     if (cmd == "Delete" && !canvas->many.empty()) {
       removeMany();
       return;
@@ -483,31 +508,45 @@ class Studio : public QMainWindow {
     connect(align, &QPushButton::clicked, this,
             [this] { run([this] { arrange(); }); });
     layers->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(layers, &QWidget::customContextMenuRequested, this,
-            [this](QPoint pt) {
-              auto item = layers->itemAt(pt);
-              if (!item)
-                return;
-              layers->setCurrentItem(item);
-              QMenu m;
-              auto prop = m.addAction("Properties…");
-              if (item->data(Qt::UserRole).toInt() >= Spread::folderBase)
-                prop->setText("Transform group…");
-              m.addSeparator();
-              QMap<QAction *, QString> commands;
-              for (QString name : {"Visible", "Lock", "Rename", "Copy", "Front",
-                                   "Up", "Down", "Back", "Delete"})
-                commands[m.addAction(name == "Visible" ? "Show / hide"
-                                     : name == "Lock"  ? "Lock / unlock"
-                                                       : name)] = name;
-              auto choice = m.exec(layers->viewport()->mapToGlobal(pt));
-              if (!choice)
-                return;
-              if (choice == prop)
-                canvas->inspect();
-              else
-                run([&] { layerAction(commands[choice]); });
-            });
+    connect(
+        layers, &QWidget::customContextMenuRequested, this, [this](QPoint pt) {
+          auto item = layers->itemAt(pt);
+          if (!item)
+            return;
+          if (!item->isSelected())
+            layers->setCurrentItem(item);
+          QMenu m;
+          auto prop = m.addAction(
+              canvas->many.empty() ? "Properties…" : "Selection properties…");
+          if (canvas->many.empty() &&
+              item->data(Qt::UserRole).toInt() >= Spread::folderBase)
+            prop->setText("Transform group…");
+          m.addSeparator();
+          auto copy = m.addAction("Copy artwork");
+          m.addAction(pasteAction);
+          m.addAction(pasteHere);
+          m.addSeparator();
+          QMap<QAction *, QString> commands;
+          for (QString name : {"Visible", "Lock", "Rename", "Copy", "Front",
+                               "Up", "Down", "Back", "Delete"})
+            commands[m.addAction(name == "Visible" ? "Show / hide"
+                                 : name == "Copy"  ? "Duplicate"
+                                 : name == "Lock"  ? "Lock / unlock"
+                                                   : name)] = name;
+          auto choice = m.exec(layers->viewport()->mapToGlobal(pt));
+          if (!choice)
+            return;
+          if (choice == pasteAction || choice == pasteHere)
+            return;
+          if (choice == copy) {
+            run([this] { copySelection(); });
+            return;
+          }
+          if (choice == prop)
+            canvas->inspect();
+          else
+            run([&] { layerAction(commands[choice]); });
+        });
     connect(layers, &QListWidget::itemSelectionChanged, this, [this] {
       QList<int> ids;
       for (auto item : layers->selectedItems())
@@ -702,6 +741,9 @@ class Studio : public QMainWindow {
     });
   }
   void load(Book next, QString path) {
+    clipboard.reset();
+    pasteAction->setEnabled(false);
+    pasteHere->setEnabled(false);
     b = next;
     file = path;
     canvas->sheet = 1;
@@ -835,6 +877,18 @@ public:
     refresh();
     require(sheet().bounds(-1) == first && sheet().bounds(-2) == second,
             "Undo both layers");
+    canvas->selectIds({-1, -2});
+    copySelection();
+    int index = canvas->sheet;
+    canvas->sheet = 0;
+    refresh();
+    auto count = sheet().elements.size();
+    pasteSelection(*clipboard);
+    require(canvas->many.size() == 2 && sheet().elements.size() == count + 2,
+            "Cross-spread paste");
+    b = past.takeLast();
+    canvas->sheet = index;
+    refresh();
     dirty = false;
     focusLayer(-1);
   }
@@ -845,6 +899,16 @@ public:
     recovery = dir + "/recovery.ophoto";
     canvas->book = &b;
     canvas->selectionChanged = [this](QList<int> ids) { mirrorSelection(ids); };
+    canvas->resizeSelection = [this](QList<int> ids, QRect target,
+                                     double degrees) {
+      run([&] {
+        edit([&] {
+          sheet() = transformArtwork(sheet(), selectionLeaves(sheet(), ids),
+                                     target, degrees, canvas->paper());
+        });
+        canvas->selectIds(ids);
+      });
+    };
     canvas->moveSelection = [this](QList<int> ids, QPoint delta) {
       run([&] {
         edit([&] {
@@ -1421,10 +1485,65 @@ public:
         },
         "Ctrl+L");
     tool("Align", "⇥", [this] { arrange(); }, "Ctrl+Shift+A");
+    editMenu->addSeparator();
+    auto clipboardAction = [&](QString label, QString shortcut,
+                               QStyle::StandardPixmap icon,
+                               std::function<void()> fn) {
+      action(editMenu, label, fn, shortcut);
+      auto a = editMenu->actions().last();
+      a->setIcon(style()->standardIcon(icon));
+      return a;
+    };
+    auto copyAction = clipboardAction("Copy", "Ctrl+C", QStyle::SP_FileIcon,
+                                      [this] { copySelection(); });
+    pasteAction =
+        clipboardAction("Paste", "Ctrl+V", QStyle::SP_DialogOpenButton, [this] {
+          if (clipboard)
+            pasteSelection(*clipboard);
+        });
+    pasteHere = clipboardAction("Paste in place", "Ctrl+Shift+V",
+                                QStyle::SP_ArrowDown, [this] {
+                                  if (clipboard)
+                                    pasteSelection(*clipboard, true);
+                                });
+    pasteAction->setEnabled(false);
+    pasteHere->setEnabled(false);
+    for (auto a : {copyAction, pasteAction}) {
+      QPixmap icon(48, 48);
+      icon.fill(Qt::transparent);
+      QPainter p(&icon);
+      p.setRenderHint(QPainter::Antialiasing);
+      p.scale(2, 2);
+      p.setPen(
+          QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      if (a == copyAction) {
+        p.drawRoundedRect(QRectF(8, 8, 12, 13), 2, 2);
+        p.drawPolyline(QPolygonF{{5, 16}, {3, 16}, {3, 3}, {15, 3}, {15, 5}});
+      } else {
+        p.drawRoundedRect(QRectF(8, 2, 8, 4), 1, 1);
+        p.drawPolyline(
+            QPolygonF{{7, 4}, {4, 4}, {4, 21}, {20, 21}, {20, 4}, {17, 4}});
+        p.drawLine(8, 11, 16, 11);
+        p.drawLine(8, 15, 14, 15);
+      }
+      p.end();
+      a->setIcon(QIcon(icon));
+    }
+    copyAction->setToolTip("Copy artwork to use on another spread (Ctrl+C)");
+    pasteAction->setToolTip(
+        "Paste into this album (Ctrl+V) • Paste in place (Ctrl+Shift+V)");
+    tools->addAction(copyAction);
+    tools->addAction(pasteAction);
     auto inspect = [this](int insert) {
-      require(insert >= 0 || canvas->many.empty(),
-              "Select one layer to edit its properties or group the selection "
-              "first.");
+      if (insert < 0 && !canvas->many.empty()) {
+        auto ids = canvas->many;
+        auto changed = selectionDialog(this, b, canvas->sheet, ids);
+        if (changed) {
+          edit([&] { sheet() = *changed; });
+          canvas->selectIds(ids);
+        }
+        return;
+      }
       if (insert < 0 && canvas->folder) {
         int folder = canvas->folder;
         auto source = canvas->groupBox();

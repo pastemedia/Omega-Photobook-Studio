@@ -1,17 +1,23 @@
-# Omega Photobook Studio · 0.9 smart canvas preview
+# Omega Photobook Studio · 0.10 selection editing preview
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.9.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.10.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.9 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.10 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+
+## Selection editing
+
+- **Resize and rotate together.** Shift-click artwork or drag a marquee. Use a corner for proportional resizing, a side for one axis, Shift-drag a corner for free scaling, or turn the amber handle. Shift snaps turns to 15°. Esc cancels the preview. Each transform is one undo step. Unlock pinned or locked members first.
+- **Selection properties (Ctrl+E).** Set width and height percentages and relative rotation. Check only the overrides you want to apply. Uniform opacity replaces gradients, and Object angle overrides each final angle. Color affects text and shapes. Font, text size, line weight and photo zoom affect matching types. Inline text overrides remain intact. Compare with Show original before applying.
+- **Copy across spreads.** Ctrl+C copies artwork inside this album. Choose a destination thumbnail and use Ctrl+V. New layers appear above existing ones. Paste shifts artwork into bounds, scaling it down if needed. On the source spread it offsets the copy by 5 mm when space permits. Ctrl+Shift+V preserves the original position or warns if a frame would fall outside the spread. Ctrl+D duplicates the selection. Whole folders retain nesting. Individual members copied separately become independent layers. Fixed template titles are excluded. Opening another album clears the artwork clipboard. During text editing, normal text clipboard shortcuts apply.
 
 ## Smart canvas
 
 - **Select together.** Shift-click or Ctrl-click to toggle an unlocked object. Drag on empty space or a locked background to select intersecting objects. Shift-drag from blank space to extend. Ctrl+A selects editable artwork on this sheet. Esc cancels a drag or clears the selection. Ctrl-drag still draws a freeform guide.
-- **Move together.** Drag any selected object. Arrow keys on the canvas nudge the selection 0.1 mm in metric mode or 0.01 inch in inch mode. Shift multiplies that by ten. Align, group or delete selected objects with Ctrl+Shift+A, Ctrl+Shift+G or Delete. Group siblings before resizing or rotating them together.
+- **Move together.** Drag any selected object. Arrow keys on the canvas nudge the selection 0.1 mm in metric mode or 0.01 inch in inch mode. Shift multiplies that by ten. Align, group or delete selected objects with Ctrl+Shift+A, Ctrl+Shift+G or Delete. Multi-object transforms keep existing folders and layer order intact.
 - **Smart guides.** Temporary magenta lines identify nearby edges, centers, margins and equal gaps between two neighbors. Hide them independently of snapping. These overlays never appear in print or saved artwork.
 - **Object snap.** Moving artwork snaps within six screen pixels of visible objects, trim, page and spread centers, and visible margins. Straight resize handles also snap on axis-aligned frames and freely resized groups. Constrained corners and rotated individual resize handles retain their own geometry. Hold Alt during movement to bypass snapping. Grid and custom guide snapping remain under Grid / units. The two canvas toggles are saved per user.
 

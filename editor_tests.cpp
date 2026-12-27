@@ -507,6 +507,138 @@ int main(int argc, char **argv) {
     auto edge = canvas.grips(scene.bounds(-2), 0).at(3);
     drag(edge, at(329000, 105000));
     require(scene.bounds(-2).right() == 329999, "Resize snap");
+    // Free selections keep independent layers and their original parents.
+    scene.elements[1].rect = {180000, 60000, 70000, 90000};
+    scene.folders[root] = {"Swatches", 3};
+    scene.layer(-1).parent = root;
+    auto untouched = scene.bounds(-3);
+    canvas.selectIds({-1, -2});
+    canvas.resizeSelection = [&](QList<int> ids, QRect target, double degrees) {
+      scene = transformArtwork(scene, selectionLeaves(scene, ids), target,
+                               degrees, canvas.paper());
+    };
+    canvas.grab().save("multi-transform.png");
+    auto multi = canvas.grips(canvas.groupBox(), 0);
+    drag(multi[4], multi[0] + (multi[4] - multi[0]) * .8);
+    require(scene.bounds(-1).size() == QSize(56000, 72000) &&
+                scene.bounds(-2).x() == 150000 &&
+                scene.bounds(-3) == untouched &&
+                scene.layer(-1).parent == root && !scene.layer(-2).parent &&
+                scene.folders.size() == 1,
+            "Free resize changed hierarchy");
+    multi = canvas.grips(canvas.groupBox(), 0);
+    auto pivot = (multi[0] + multi[4]) / 2;
+    drag(multi[8], pivot + QPointF(40, -70), Qt::ShiftModifier);
+    require(scene.layer(-1).angle == 30 && scene.layer(-2).angle == 30 &&
+                canvas.many.size() == 2 && scene.layer(-3).angle == 0,
+            "Free rotation");
+    scene.layer(-1).locked = true;
+    require(canvas.grip(canvas.grips(canvas.groupBox(), 0)[4]) < 0,
+            "Locked multi selection handles");
+    scene.layer(-1).locked = false;
+    auto independent = copyArtwork(scene, {-1, -2});
+    auto duplicate = pasteArtwork(independent, scene, canvas.paper(), false);
+    require(duplicate.ids.size() == 2 && duplicate.sheet.folders.size() == 1 &&
+                !duplicate.sheet.layer(duplicate.ids.first()).parent,
+            "Loose copies created a folder");
+
+    Book album;
+    auto photoId = album.add("portrait.png", bytes);
+    auto &page = album.sheets[1];
+    page.folders[root] = {"Card", 2};
+    page.folders[root + 1] = {"Type", 3, false, false, 0, root};
+    page.frames.append(
+        Frame{photoId, {20000, 45000, 140000, 130000}, .3, .7, 1.75});
+    page.frames[0].caption = "Portrait";
+    page.layer(1).parent = root;
+    page.elements.append(Element{0,
+                                 {180000, 65000, 195000, 60000},
+                                 "Garden party",
+                                 QColor("#245246"),
+                                 41.5});
+    page.layer(-1).parent = root + 1;
+    page.elements[0].font.weight = 500;
+    QTextCharFormat emphasis;
+    emphasis.setFontItalic(true);
+    page.elements[0].runs.append({7, 5, emphasis});
+    page.elements.append(
+        Element{7, {180000, 135000, 200000, 5000}, "", Qt::red, .75});
+    page.layer(-2).parent = root;
+    auto group = copyArtwork(page, {root, root + 1, -1});
+    require(group.roots == QList<int>{root}, "Duplicate selection roots");
+    page.elements.first().text = "Later change";
+    auto &cover = album.sheets[0];
+    cover.folders[root] = {"Existing", 2};
+    QRect coverPaper(0, 0, album.width, album.height);
+    bool refused = false;
+    try {
+      pasteArtwork(group, cover, coverPaper, true);
+    } catch (const std::exception &) {
+      refused = true;
+    }
+    require(refused && cover.frames.empty(),
+            "Paste in place should not move artwork");
+    auto pasted = pasteArtwork(group, cover, coverPaper, false);
+    cover = pasted.sheet;
+    require(pasted.reduced && pasted.ids.size() == 1 &&
+                pasted.ids.first() != root && cover.folders.size() == 3 &&
+                cover.frames.size() == 1 &&
+                cover.frames[0].id != page.frames[0].id &&
+                cover.frames[0].asset == photoId &&
+                cover.frames[0].zoom == 1.75 &&
+                cover.frames[0].caption == "Portrait",
+            "Photo paste or folder remap");
+    int title = cover.elements.first().type == 0 ? -1 : -2;
+    require(cover.elements[-title - 1].text == "Garden party" &&
+                cover.ancestors(cover.layer(title)).size() == 2 &&
+                cover.elements[-title - 1].runs.first().format.fontItalic(),
+            "Clipboard snapshot");
+    auto placed = pasteArtwork(group, Spread(), canvas.paper(), true);
+    require(placed.sheet.frames.first().rect == page.frames.first().rect &&
+                placed.sheet.elements.size() == 2 && !placed.reduced,
+            "Exact position paste");
+    SharedChanges bulk;
+    bulk.typeSize = 28.25;
+    bulk.stroke = .35;
+    bulk.zoom = 2.5;
+    bulk.color = QColor("#951c54");
+    bulk.opacity = 79;
+    auto changed = changeArtwork(page, selectionLeaves(page, {root}), bulk);
+    require(changed.elements.first().points == 28.25 &&
+                changed.elements.last().points == .35 &&
+                changed.frames.first().zoom == 2.5 &&
+                changed.frames.first().x == .3 &&
+                changed.frames.first().fade.start == 79 &&
+                changed.elements.first().font.weight == 500 &&
+                changed.elements.first().runs.first().format.fontItalic(),
+            "Mixed properties");
+    QTimer::singleShot(180, [] {
+      auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog)
+        return;
+      for (auto check : dialog->findChildren<QCheckBox *>())
+        if (check->text() == "Uniform opacity")
+          check->click();
+      for (auto field : dialog->findChildren<QDoubleSpinBox *>())
+        if (field->decimals() == 0)
+          field->setValue(65);
+      dialog->grab().save("batch-properties.png");
+      dialog->accept();
+    });
+    auto batch = selectionDialog(nullptr, album, 1, {1, -1, -2});
+    require(batch && batch->frames.first().fade.start == 65 &&
+                batch->elements.last().fade.start == 65 &&
+                batch->elements.first().points == 41.5 &&
+                batch->elements.last().points == .75 &&
+                batch->frames.first().zoom == 1.75,
+            "Preserve unchecked properties");
+    album.sheets[1] = *batch;
+    album.save("clipboard.ophoto");
+    auto pastedAlbum = Book::open("clipboard.ophoto");
+    require(pastedAlbum.sheets[0].folders.size() == 3 &&
+                pastedAlbum.sheets[0].frames[0].zoom == 1.75,
+            "Clipboard round trip");
+    pastedAlbum.proof("clipboard.pdf", true);
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();

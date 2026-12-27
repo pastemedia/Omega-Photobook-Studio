@@ -1,4 +1,4 @@
-#include "album.h"
+#include "selection.h"
 // Choose a row count by aspect ratio, then distribute the remainder
 // over full rows. A mixed page reserves its upper band for a lead photo.
 QList<QRect> pageGrid(int width, int height, int count, int style) {
@@ -188,8 +188,14 @@ Spread transformFolder(const Spread &s, int folder, QRect target,
                        double degrees, QRect paper) {
   require(s.folders.contains(folder) && !s.fixed(folder),
           "Unlock this folder first.");
-  auto src = folderBounds(s, folder);
-  require(src.isValid() && target.isValid(), "Choose a folder with artwork.");
+  return transformArtwork(s, selectionLeaves(s, {folder}), target, degrees,
+                          paper);
+}
+
+Spread transformArtwork(const Spread &s, const QSet<int> &leaves, QRect target,
+                        double degrees, QRect paper) {
+  auto src = artworkBounds(s, leaves);
+  require(src.isValid() && target.isValid(), "Choose artwork to transform.");
   double sx = double(target.width()) / src.width(),
          sy = double(target.height()) / src.height();
   if (qAbs(target.height() - src.height() * sx) < 0.501)
@@ -201,11 +207,9 @@ Spread transformFolder(const Spread &s, int folder, QRect target,
   t.scale(sx, sy);
   t.translate(-pivot.x(), -pivot.y());
   Spread result = s;
-  for (int id : s.stack()) {
-    if (!s.ancestors(s.layer(id)).contains(folder))
-      continue;
-    require(id != 0, "Move the fixed template title out of the folder first.");
-    require(!s.fixed(id), "Unlock or unpin all folder members first.");
+  for (int id : leaves) {
+    require(id != 0, "Exclude the fixed template title first.");
+    require(!s.fixed(id), "Unlock or unpin selected artwork first.");
     auto r = s.bounds(id);
     auto &layer = result.layer(id);
     double w = sx, h = sy;

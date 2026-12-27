@@ -1,5 +1,5 @@
 #pragma once
-#include "snapping.h"
+#include "selection.h"
 #include "tools_ui.h"
 #include <QtWidgets>
 class Canvas : public QWidget {
@@ -326,9 +326,24 @@ public:
       p.drawRect(selectionBox(items));
     p.restore();
   }
+  bool collective() const { return folder || !many.empty(); }
+  bool editableSelection() const {
+    if (many.empty())
+      return folder && !page().fixed(folder);
+    for (int k : many)
+      if (!k || page().hidden(page().layer(k)))
+        return false;
+    for (int k : selectionLeaves(page(), many))
+      if (!k || page().fixed(k))
+        return false;
+    return true;
+  }
+  std::function<void(QList<int>, QRect, double)> resizeSelection;
   int folder = 0;
   std::function<void(int, QRect, double)> moveGroup;
   QRect groupBox() const {
+    if (!many.empty())
+      return artworkBounds(page(), selectionLeaves(page(), many));
     if (!folder || !page().folders.contains(folder) ||
         page().hidden(page().layer(folder)))
       return {};
@@ -379,9 +394,9 @@ public:
     return pts;
   }
   int grip(QPointF pos) const {
-    if (folder) {
+    if (collective()) {
       auto box = groupBox();
-      if (!box.isValid() || page().fixed(folder))
+      if (!box.isValid() || !editableSelection())
         return -1;
       auto points = grips(box, 0);
       for (int i = 8; i >= 0; --i)
@@ -426,7 +441,8 @@ public:
       Book preview = *book;
       preview.sheets[sheet].layer(key()).hidden = true;
       preview.draw(p, sheet, true);
-    } else if (ghost.isValid() && (!many.empty() || (!folder && key()))) {
+    } else if (ghost.isValid() &&
+               ((!many.empty() && handle < 0) || (!folder && key()))) {
       Book preview = *book;
       auto &s = preview.sheets[sheet];
       if (!many.empty()) {
@@ -440,11 +456,11 @@ public:
         s.layer(key()).angle = angle;
       }
       preview.draw(p, sheet, true);
-    } else if (folder && ghost.isValid()) {
+    } else if (collective() && ghost.isValid()) {
       try {
         Book preview = *book;
-        preview.sheets[sheet] =
-            transformFolder(page(), folder, ghost, angle, paper());
+        preview.sheets[sheet] = transformArtwork(
+            page(), selectionLeaves(page(), ids()), ghost, angle, paper());
         preview.draw(p, sheet, true);
         feedback =
             handle == 8 ? QString::number(angle, 'f', 1) + "°"
@@ -502,7 +518,7 @@ public:
       draw(line, QColor("#eb6632"));
       p.restore();
     }
-    if (marquee || !many.empty())
+    if (marquee || (!many.empty() && (handle < 0 || !ghost.isValid())))
       paintSelection(p);
     p.resetTransform();
     p.fillRect(0, 0, width(), 20, QColor("#f6f8f6"));
@@ -553,30 +569,33 @@ public:
     }
     if (smartGuides && !invalid)
       matches.paint(p, view);
-    if (marquee || !many.empty()) {
+    if (marquee || (!many.empty() && feedback.isEmpty())) {
       p.setFont(QWidget::font());
       p.setPen(Qt::white);
       p.setBrush(QColor("#15574a"));
-      QRect badge((width() - 140) / 2, height() - 39, 140, 28);
+      int badgeWidth = marquee ? 140 : 240;
+      QRect badge((width() - badgeWidth) / 2, height() - 39, badgeWidth, 28);
       p.drawRoundedRect(badge, 6, 6);
       p.drawText(badge, Qt::AlignCenter,
-                 QString("%1 selected")
+                 QString(marquee ? "%1 selected"
+                                 : "%1 selected   •   Ctrl+E properties")
                      .arg(marquee ? marqueeHits.size() : many.size()));
-      return;
+      if (marquee)
+        return;
     }
     int k = folder ? folder : key();
-    if (k && !page().hidden(page().layer(k))) {
-      auto bounds = folder ? groupBox() : page().bounds(k);
+    if (!many.empty() || (k && !page().hidden(page().layer(k)))) {
+      auto bounds = collective() ? groupBox() : page().bounds(k);
       if (!bounds.isValid())
         return;
       auto pts = ghost.isValid()
                      ? grips(ghost, angle)
-                     : grips(bounds, folder ? 0 : page().layer(k).angle);
+                     : grips(bounds, collective() ? 0 : page().layer(k).angle);
       QColor edge(invalid ? "#ac3c36" : "#14785f");
-      p.setPen(QPen(edge, 1.5, folder ? Qt::DashLine : Qt::SolidLine));
+      p.setPen(QPen(edge, 1.5, collective() ? Qt::DashLine : Qt::SolidLine));
       p.setBrush(Qt::NoBrush);
       p.drawPolygon(QPolygonF{pts[0], pts[2], pts[4], pts[6]});
-      if (!page().fixed(k)) {
+      if (collective() ? editableSelection() : !page().fixed(k)) {
         p.setPen(QPen(edge, 1.5));
         p.setBrush(Qt::white);
         p.drawLine(pts[1], pts[8]);
@@ -674,7 +693,7 @@ public:
         return;
       }
     }
-    if (folder && handle >= 0) {
+    if (collective() && handle >= 0) {
       original = groupBox();
       initial = angle = 0;
       return;
@@ -755,14 +774,14 @@ public:
     auto screen = e->position(), pos = view.inverted().map(screen);
     if (!(e->buttons() & Qt::LeftButton)) {
       int g = grip(screen);
-      setCursor(g == 8                         ? Qt::OpenHandCursor
-                : folder && (g == 1 || g == 5) ? Qt::SizeVerCursor
-                : folder && (g == 3 || g == 7) ? Qt::SizeHorCursor
-                : folder && (g == 0 || g == 4) ? Qt::SizeFDiagCursor
-                : folder && (g == 2 || g == 6) ? Qt::SizeBDiagCursor
-                : g >= 0                       ? Qt::CrossCursor
-                : nearLine(pos) >= 0           ? Qt::SizeAllCursor
-                                               : Qt::ArrowCursor);
+      setCursor(g == 8                               ? Qt::OpenHandCursor
+                : collective() && (g == 1 || g == 5) ? Qt::SizeVerCursor
+                : collective() && (g == 3 || g == 7) ? Qt::SizeHorCursor
+                : collective() && (g == 0 || g == 4) ? Qt::SizeFDiagCursor
+                : collective() && (g == 2 || g == 6) ? Qt::SizeBDiagCursor
+                : g >= 0                             ? Qt::CrossCursor
+                : nearLine(pos) >= 0                 ? Qt::SizeAllCursor
+                                                     : Qt::ArrowCursor);
       return;
     }
     if (marquee) {
@@ -809,7 +828,7 @@ public:
           initial + QLineF(c, start).angle() - QLineF(c, pos).angle(), 360.);
       if (e->modifiers() & Qt::ShiftModifier)
         angle = 15 * qRound(angle / 15);
-    } else if (folder && handle >= 0 && handle % 2 == 0 &&
+    } else if (collective() && handle >= 0 && handle % 2 == 0 &&
                !e->modifiers().testFlag(Qt::ShiftModifier)) {
       // Project the pointer onto the diagonal from the stationary corner.
       auto points = grips(original, 0);
@@ -829,7 +848,7 @@ public:
       update();
       return;
     } else if (handle >= 0) {
-      auto local = folder
+      auto local = collective()
                        ? pos
                        : rotation(original, initial, page().layer(key()).shear)
                              .inverted()
@@ -843,20 +862,21 @@ public:
         r.setTop(qMin(local.y(), r.bottom() - min));
       if (handle >= 4 && handle <= 6)
         r.setBottom(qMax(local.y(), r.top() + min));
-      if (!folder && (e->modifiers() & Qt::ShiftModifier) && handle % 2 == 0) {
+      if (!collective() && (e->modifiers() & Qt::ShiftModifier) &&
+          handle % 2 == 0) {
         double height = r.width() * original.height() / original.width();
         if (handle == 0 || handle == 2)
           r.setTop(r.bottom() - height);
         else
           r.setBottom(r.top() + height);
       }
-      if (!folder)
+      if (!collective())
         r.moveCenter(rotation(original, initial, page().layer(key()).shear)
                          .map(r.center()));
 
-      if ((folder || (initial == 0 && page().layer(key()).shear == 0)) &&
+      if ((collective() || (initial == 0 && page().layer(key()).shear == 0)) &&
           !(e->modifiers() & Qt::AltModifier) &&
-          !(handle % 2 == 0 && !folder &&
+          !(handle % 2 == 0 && !collective() &&
             (e->modifiers() & Qt::ShiftModifier)) &&
           (smartGuides || objectSnap)) {
         matches = smartSnap(*book, sheet, selectionLeaves(page(), ids()), r,
@@ -930,8 +950,8 @@ public:
       }
     }
     ghost = r.toRect();
-    if (folder && (handle == 8 || ghost.width() > paper().width() ||
-                   ghost.height() > paper().height())) {
+    if (collective() && (handle == 8 || ghost.width() > paper().width() ||
+                         ghost.height() > paper().height())) {
       update();
       return;
     }
@@ -962,6 +982,7 @@ public:
       selectIds(items);
       return;
     }
+    bool transforming = handle >= 0;
     auto delta = ghost.topLeft() - original.topLeft();
     auto r = ghost;
     auto g = line;
@@ -977,7 +998,9 @@ public:
     if (was && g.length() >= 1)
       guideChange(idx, g);
     else if (!many.empty() && r.isValid()) {
-      if (!delta.isNull() && moveSelection)
+      if (transforming && resizeSelection)
+        resizeSelection(many, r, angle);
+      else if (!delta.isNull() && moveSelection)
         moveSelection(many, delta);
     } else if (folder && r.isValid())
       moveGroup(folder, r, angle);
