@@ -1,12 +1,19 @@
-# Omega Photobook Studio · 0.8 precision layout preview
+# Omega Photobook Studio · 0.9 smart canvas preview
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.8.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.9.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.8 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.9 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+
+## Smart canvas
+
+- **Select together.** Shift-click or Ctrl-click to toggle an unlocked object. Drag on empty space or a locked background to select intersecting objects. Shift-drag from blank space to extend. Ctrl+A selects editable artwork on this sheet. Esc cancels a drag or clears the selection. Ctrl-drag still draws a freeform guide.
+- **Move together.** Drag any selected object. Arrow keys on the canvas nudge the selection 0.1 mm in metric mode or 0.01 inch in inch mode. Shift multiplies that by ten. Align, group or delete selected objects with Ctrl+Shift+A, Ctrl+Shift+G or Delete. Group siblings before resizing or rotating them together.
+- **Smart guides.** Temporary magenta lines identify nearby edges, centers, margins and equal gaps between two neighbors. Hide them independently of snapping. These overlays never appear in print or saved artwork.
+- **Object snap.** Moving artwork snaps within six screen pixels of visible objects, trim, page and spread centers, and visible margins. Straight resize handles also snap on axis-aligned frames and freely resized groups. Constrained corners and rotated individual resize handles retain their own geometry. Hold Alt during movement to bypass snapping. Grid and custom guide snapping remain under Grid / units. The two canvas toggles are saved per user.
 
 ## Precision layout
 

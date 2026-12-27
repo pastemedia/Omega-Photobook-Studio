@@ -109,6 +109,45 @@ class Studio : public QMainWindow {
   QMap<QString, QSet<int>> collapsed;
   QListWidget *layers = new QListWidget;
   int rowKey(int n) { return layers->item(n)->data(Qt::UserRole).toInt(); }
+  void mirrorSelection(const QList<int> &ids) {
+    QSignalBlocker guard(layers);
+    bool reveal = false;
+    for (int k : ids)
+      for (int p : sheet().ancestors(sheet().layer(k)))
+        reveal |= collapsed[sheet().id].remove(p);
+    if (reveal)
+      rebuildLayers();
+    layers->clearSelection();
+    layers->setCurrentRow(-1);
+    for (int n = 0; n < layers->count(); ++n) {
+      int k = rowKey(n);
+      if (ids.contains(k))
+        layers->item(n)->setSelected(true);
+      if (!ids.empty() && k == ids.last())
+        layers->setCurrentRow(n, QItemSelectionModel::NoUpdate);
+    }
+  }
+  void removeMany() {
+    auto ids = canvas->many;
+    edit([&] {
+      auto &s = sheet();
+      for (int k : ids) {
+        require(k && k < Spread::folderBase,
+                "Select individual artwork to delete. Ungroup folders first.");
+        require(!s.fixed(k), "Unlock or unpin selected layers first.");
+      }
+      std::sort(ids.begin(), ids.end(),
+                [](int a, int b) { return qAbs(a) > qAbs(b); });
+      for (int k : ids) {
+        if (k < 0)
+          s.elements.removeAt(-1 - k);
+        else {
+          s.frames.removeAt(k - 1);
+          s.layout.clear();
+        }
+      }
+    });
+  }
   void focusLayer(int k) {
     canvas->select(k);
     bool reveal = false;
@@ -195,6 +234,10 @@ class Studio : public QMainWindow {
     }
   }
   void layerAction(QString cmd) {
+    if (cmd == "Delete" && !canvas->many.empty()) {
+      removeMany();
+      return;
+    }
     int row = layers->currentRow();
     require(row >= 0, "Choose a layer first.");
     int k = rowKey(row);
@@ -465,9 +508,11 @@ class Studio : public QMainWindow {
               else
                 run([&] { layerAction(commands[choice]); });
             });
-    connect(layers, &QListWidget::currentRowChanged, this, [this](int n) {
-      if (n >= 0)
-        canvas->select(rowKey(n));
+    connect(layers, &QListWidget::itemSelectionChanged, this, [this] {
+      QList<int> ids;
+      for (auto item : layers->selectedItems())
+        ids << item->data(Qt::UserRole).toInt();
+      canvas->selectIds(ids, false);
     });
     connect(layers, &QListWidget::itemDoubleClicked, this,
             [this](QListWidgetItem *item) {
@@ -511,6 +556,7 @@ class Studio : public QMainWindow {
   void refresh() {
     canvas->cancel();
     canvas->sheet = qBound(0, canvas->sheet, int(b.sheets.size() - 1));
+    canvas->many.clear();
     canvas->folder = 0;
     canvas->selected = -1;
     canvas->element = -1;
@@ -775,6 +821,20 @@ public:
             "Text history");
     b = past.takeLast();
     refresh();
+    canvas->selectIds({-1, -2});
+    require(layers->selectedItems().size() == 2 &&
+                rowKey(layers->currentRow()) == -2,
+            "Canvas to Layers selection");
+    auto first = sheet().bounds(-1), second = sheet().bounds(-2);
+    canvas->moveSelection(canvas->many, {200, 300});
+    require(canvas->many.size() == 2 &&
+                sheet().bounds(-1) == first.translated(200, 300) &&
+                sheet().bounds(-2) == second.translated(200, 300),
+            "Move selection");
+    b = past.takeLast();
+    refresh();
+    require(sheet().bounds(-1) == first && sheet().bounds(-2) == second,
+            "Undo both layers");
     dirty = false;
     focusLayer(-1);
   }
@@ -784,6 +844,15 @@ public:
     QDir().mkpath(dir);
     recovery = dir + "/recovery.ophoto";
     canvas->book = &b;
+    canvas->selectionChanged = [this](QList<int> ids) { mirrorSelection(ids); };
+    canvas->moveSelection = [this](QList<int> ids, QPoint delta) {
+      run([&] {
+        edit([&] {
+          sheet() = translateSelection(sheet(), ids, delta, canvas->paper());
+        });
+        canvas->selectIds(ids);
+      });
+    };
     canvas->pick = [&](int i, bool drop) {
       canvas->selected = i;
       if (canvas->key())
@@ -875,7 +944,8 @@ public:
     nav->setSpacing(5);
     nav->setContentsMargins(10, 4, 10, 4);
     stage->addLayout(nav);
-    auto help = new QLabel("Wheel to zoom   •   Space + drag to pan");
+    auto help =
+        new QLabel("Shift-click to add   •   Drag empty space to select");
     help->setStyleSheet("color:#47665e");
     help->setMinimumWidth(0);
     help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -888,8 +958,36 @@ public:
                 "Ctrl+E for precise values"
           : k < 0 && sheet().elements[-1 - k].type < 3
               ? "Double-click or F2 to type   •   Ctrl+E for typography"
-              : "Wheel to zoom   •   Space + drag to pan");
+              : "Shift-click to add   •   Drag empty space to select");
     });
+    auto toggle = [this, nav](QString name, QString key, QString hint,
+                              bool *value) {
+      auto btn = new QPushButton(name);
+      btn->setCheckable(true);
+      btn->setFocusPolicy(Qt::NoFocus);
+      btn->setToolTip(hint);
+      btn->setStyleSheet("QPushButton{background:#e6ede9;padding:6px "
+                         "10px;border-radius:5px;color:#34574d} "
+                         "QPushButton:checked{background:#216151;color:white} "
+                         "QPushButton:hover{border:1px solid #70b6a2}");
+      *value = QSettings("Omega", "Photobook Studio").value(key, true).toBool();
+      btn->setChecked(*value);
+      connect(btn, &QPushButton::toggled, this,
+              [this, key, value](bool enabled) {
+                *value = enabled;
+                canvas->matches = {};
+                canvas->update();
+                QSettings("Omega", "Photobook Studio").setValue(key, enabled);
+              });
+      nav->addWidget(btn);
+    };
+    toggle("Smart guides", "smartGuides",
+           "Show temporary alignments and equal spacing while dragging.",
+           &canvas->smartGuides);
+    toggle("Object snap", "objectSnap",
+           "Snap to artwork, page edges and centers. Hold Alt during a drag to "
+           "bypass.",
+           &canvas->objectSnap);
     auto level = new QLabel("100%");
     level->setAlignment(Qt::AlignCenter);
     level->setFixedWidth(52);
@@ -938,6 +1036,7 @@ public:
         canvas->fit();
         canvas->cancel();
         rebuildLayers();
+        canvas->many.clear();
         canvas->folder = 0;
         canvas->selected = -1;
         canvas->element = -1;
@@ -1227,6 +1326,10 @@ public:
     action(
         editMenu, "Remove selection",
         [&] {
+          if (!canvas->many.empty()) {
+            removeMany();
+            return;
+          }
           edit([&] {
             require(!sheet().fixed(canvas->key()), "Unlock this layer first.");
             if (canvas->element >= 0) {
@@ -1319,6 +1422,9 @@ public:
         "Ctrl+L");
     tool("Align", "⇥", [this] { arrange(); }, "Ctrl+Shift+A");
     auto inspect = [this](int insert) {
+      require(insert >= 0 || canvas->many.empty(),
+              "Select one layer to edit its properties or group the selection "
+              "first.");
       if (insert < 0 && canvas->folder) {
         int folder = canvas->folder;
         auto source = canvas->groupBox();
@@ -1438,8 +1544,9 @@ public:
       menuBar()->setEnabled(!active);
       bar->setEnabled(!active);
       tools->setEnabled(!active);
-      help->setText(active ? "Ctrl+Enter to apply   •   Esc to cancel"
-                           : "Wheel to zoom   •   Space + drag to pan");
+      help->setText(
+          active ? "Ctrl+Enter to apply   •   Esc to cancel"
+                 : "Shift-click to add   •   Drag empty space to select");
       if (active)
         statusBar()->showMessage("Editing text    •    Ctrl+B bold    •    "
                                  "Ctrl+I italic    •    Ctrl+U underline");
@@ -1553,6 +1660,16 @@ public:
             -1, QLineF::fromPolar(10000, -a.value()).translated(pt));
       }
     });
+    action(
+        design, "Select all editable artwork",
+        [this] {
+          QList<int> ids;
+          for (int id : sheet().stack())
+            if (id && !sheet().fixed(id) && !sheet().hidden(sheet().layer(id)))
+              ids << id;
+          canvas->selectIds(ids);
+        },
+        "Ctrl+A");
     action(design, "Clear sheet guides",
            [&] { edit([&] { sheet().lines.clear(); }); });
     action(

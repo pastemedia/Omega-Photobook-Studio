@@ -1,4 +1,5 @@
 #pragma once
+#include "snapping.h"
 #include "tools_ui.h"
 #include <QtWidgets>
 class Canvas : public QWidget {
@@ -237,10 +238,94 @@ public:
     setMinimumSize(320, 240);
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
-    setToolTip("Drag from a ruler for a guide. Ctrl-drag across the page for "
-               "any angle. Shift snaps rotation to 15°.");
+    setToolTip("Shift-click to toggle artwork. Drag blank space to select. Alt "
+               "bypasses snapping. Ctrl-drag draws a guide.");
   }
   const Spread &page() const { return book->sheets.at(sheet); }
+  bool smartGuides = true, objectSnap = true;
+  int snapPixels = 6;
+  SnapResult matches;
+  QList<int> many, marqueeHits;
+  bool marquee = false, extendMarquee = false;
+  QRectF rubber;
+  int background = 0;
+  std::function<void(QList<int>)> selectionChanged;
+  std::function<void(QList<int>, QPoint)> moveSelection;
+  QList<int> ids() const {
+    if (!many.empty())
+      return many;
+    int k = folder ? folder : key();
+    return k ? QList<int>{k} : QList<int>{};
+  }
+  void selectIds(QList<int> items, bool notify = true) {
+    select(items.size() == 1 ? items.first() : 0);
+    if (items.size() > 1)
+      many = items;
+    if (notify && selectionChanged)
+      selectionChanged(items);
+  }
+  QRectF selectionBox(const QList<int> &items) const {
+    QRectF bounds;
+    for (int id : items)
+      if (id && !page().hidden(page().layer(id)))
+        bounds |= visualBounds(page(), id);
+    return bounds;
+  }
+  QPolygonF outline(int k) const {
+    if (k >= Spread::folderBase)
+      return QPolygonF(visualBounds(page(), k));
+    auto &l = page().layer(k);
+    auto r = page().bounds(k);
+    return rotation(r, l.angle, l.shear).map(QPolygonF(QRectF(r)));
+  }
+  void toggleSelection(int under) {
+    auto items = ids();
+    if (!items.removeAll(under) &&
+        !selectionLeaves(page(), items).contains(under))
+      items << under;
+    selectIds(items);
+  }
+  void updateMarquee(QPointF pos) {
+    rubber = QRectF(start, pos).normalized();
+    marqueeHits = extendMarquee ? ids() : QList<int>{};
+    auto included = selectionLeaves(page(), marqueeHits);
+    QPolygonF region(rubber);
+    for (int k : page().stack()) {
+      if (!k || page().fixed(k) || page().hidden(page().layer(k)) ||
+          included.contains(k))
+        continue;
+      if (region.intersects(outline(k)))
+        marqueeHits << k;
+    }
+    update();
+  }
+  void paintSelection(QPainter &p) const {
+    p.save();
+    p.setTransform(view);
+    p.setClipRect(paper());
+    if (marquee) {
+      p.setBrush(QColor(15, 135, 105, 30));
+      p.setPen(QPen(QColor("#14785f"), 0, Qt::DashLine));
+      p.drawRect(rubber);
+    }
+    auto items = marquee ? marqueeHits : many;
+    if (ghost.isValid() && !many.empty())
+      p.translate(ghost.topLeft() - original.topLeft());
+    p.setBrush(Qt::NoBrush);
+    for (int id : items) {
+      if (!id || page().hidden(page().layer(id)))
+        continue;
+      auto polygon = outline(id);
+      p.setPen(QPen(Qt::white, 3 / view.m11()));
+      p.drawPolygon(polygon);
+      p.setPen(QPen(QColor("#107f68"), 1.5 / view.m11()));
+      p.drawPolygon(polygon);
+    }
+    p.setPen(QPen(QColor("#12534a"), 1 / view.m11(), Qt::DashLine));
+    if (items.size() > 1)
+      p.drawRect(selectionBox(items));
+    p.restore();
+  }
   int folder = 0;
   std::function<void(int, QRect, double)> moveGroup;
   QRect groupBox() const {
@@ -251,6 +336,11 @@ public:
   }
   int key() const { return element >= 0 ? -element - 1 : selected + 1; }
   void cancel() {
+    marquee = false;
+    marqueeHits.clear();
+    rubber = {};
+    matches = {};
+    background = 0;
     ghost = {};
     original = {};
     guide = handle = -1;
@@ -259,6 +349,7 @@ public:
     update();
   }
   void select(int k) {
+    many.clear();
     cancel();
     folder = k >= Spread::folderBase ? k : 0;
     selected = !folder && k > 0 ? k - 1 : -1;
@@ -335,6 +426,20 @@ public:
       Book preview = *book;
       preview.sheets[sheet].layer(key()).hidden = true;
       preview.draw(p, sheet, true);
+    } else if (ghost.isValid() && (!many.empty() || (!folder && key()))) {
+      Book preview = *book;
+      auto &s = preview.sheets[sheet];
+      if (!many.empty()) {
+        s = translateSelection(page(), many,
+                               ghost.topLeft() - original.topLeft(), paper());
+      } else {
+        if (key() > 0)
+          s.frames[selected].rect = ghost;
+        else
+          s.elements[element].rect = ghost;
+        s.layer(key()).angle = angle;
+      }
+      preview.draw(p, sheet, true);
     } else if (folder && ghost.isValid()) {
       try {
         Book preview = *book;
@@ -397,6 +502,8 @@ public:
       draw(line, QColor("#eb6632"));
       p.restore();
     }
+    if (marquee || !many.empty())
+      paintSelection(p);
     p.resetTransform();
     p.fillRect(0, 0, width(), 20, QColor("#f6f8f6"));
     p.fillRect(0, 0, 20, height(), QColor("#f6f8f6"));
@@ -442,6 +549,19 @@ public:
       auto c = input->textCursor();
       TextInteraction state{c.position(), c.anchor(), {}};
       drawType(&p, draft, &state);
+      return;
+    }
+    if (smartGuides && !invalid)
+      matches.paint(p, view);
+    if (marquee || !many.empty()) {
+      p.setFont(QWidget::font());
+      p.setPen(Qt::white);
+      p.setBrush(QColor("#15574a"));
+      QRect badge((width() - 140) / 2, height() - 39, 140, 28);
+      p.drawRoundedRect(badge, 6, 6);
+      p.drawText(badge, Qt::AlignCenter,
+                 QString("%1 selected")
+                     .arg(marquee ? marqueeHits.size() : many.size()));
       return;
     }
     int k = folder ? folder : key();
@@ -526,7 +646,20 @@ public:
     }
     if (e->button() != Qt::LeftButton)
       return;
+    int under = hit(pt);
+    bool shift = e->modifiers().testFlag(Qt::ShiftModifier);
     handle = grip(pt);
+    if (handle < 0 && shift && !e->modifiers().testFlag(Qt::ControlModifier) &&
+        pt.x() >= 20 && pt.y() >= 20) {
+      if (under && !page().fixed(under)) {
+        toggleSelection(under);
+      } else {
+        marquee = extendMarquee = true;
+        marqueeHits = ids();
+        update();
+      }
+      return;
+    }
     if (handle < 0 && !page().locked) {
       if (pt.y() < 20 || pt.x() < 20 ||
           e->modifiers().testFlag(Qt::ControlModifier)) {
@@ -547,6 +680,14 @@ public:
       return;
     }
     if (handle < 0) {
+      if (!many.empty() && selectionLeaves(page(), many).contains(under)) {
+        for (int id : selectionLeaves(page(), many))
+          if (!id || page().fixed(id) || page().hidden(page().layer(id)))
+            return;
+        original = selectionBox(many).toAlignedRect();
+        initial = angle = 0;
+        return;
+      }
       if (folder && groupBox().contains(start.toPoint()) &&
           !e->modifiers().testFlag(Qt::AltModifier)) {
         initial = angle = 0;
@@ -554,9 +695,21 @@ public:
           original = groupBox();
         return;
       }
-      int k = hit(pt, e->modifiers().testFlag(Qt::AltModifier));
+      int k = under;
+      if (e->modifiers().testFlag(Qt::AltModifier)) {
+        int photo = hit(pt, true);
+        if (photo)
+          k = photo;
+      }
+      if (!k || page().fixed(k)) {
+        marquee = true;
+        background = k;
+        update();
+        return;
+      }
       select(k);
-      pick(selected, false);
+      if (pick)
+        pick(selected, false);
     }
     if (key() && !page().fixed(key())) {
       original = page().bounds(key());
@@ -612,6 +765,16 @@ public:
                                                : Qt::ArrowCursor);
       return;
     }
+    if (marquee) {
+      if (QLineF(pos, start).length() * view.m11() >= 3)
+        updateMarquee(pos);
+      else {
+        rubber = {};
+        marqueeHits = extendMarquee ? ids() : QList<int>{};
+        update();
+      }
+      return;
+    }
     if (drawing) {
       if (guide >= 0)
         line = page().lines[guide].translated(pos - start);
@@ -631,6 +794,7 @@ public:
       update();
       return;
     }
+    matches = {};
     if (!original.isValid())
       return;
     if (QLineF(pos, start).length() * view.m11() < 2) {
@@ -689,27 +853,80 @@ public:
       if (!folder)
         r.moveCenter(rotation(original, initial, page().layer(key()).shear)
                          .map(r.center()));
+
+      if ((folder || (initial == 0 && page().layer(key()).shear == 0)) &&
+          !(e->modifiers() & Qt::AltModifier) &&
+          !(handle % 2 == 0 && !folder &&
+            (e->modifiers() & Qt::ShiftModifier)) &&
+          (smartGuides || objectSnap)) {
+        matches = smartSnap(*book, sheet, selectionLeaves(page(), ids()), r,
+                            snapPixels / view.m11(), handle);
+        if (objectSnap) {
+          auto d = matches.offset();
+          if (handle == 0 || handle >= 6)
+            r.setLeft(r.left() + d.x());
+          else
+            r.setRight(r.right() + d.x());
+          if (handle <= 2)
+            r.setTop(r.top() + d.y());
+          else
+            r.setBottom(r.bottom() + d.y());
+        }
+      }
     } else {
       r.translate(pos - start);
-      if (book->snap && !(e->modifiers() & Qt::AltModifier)) {
-        auto a = r.topLeft();
-        double unit = book->spacing;
-        QPointF change(qRound(a.x() / unit) * unit - a.x(),
-                       qRound(a.y() / unit) * unit - a.y());
-        if (book->guides) {
+      if (!(e->modifiers() & Qt::AltModifier)) {
+        QRectF visual = selectionBox(ids()).translated(pos - start);
+        QPointF change;
+        if (smartGuides || objectSnap)
+          matches = smartSnap(*book, sheet, selectionLeaves(page(), ids()),
+                              visual, snapPixels / view.m11());
+        if (book->snap) {
+          auto a = r.topLeft();
+          double unit = book->spacing;
+          change = {qRound(a.x() / unit) * unit - a.x(),
+                    qRound(a.y() / unit) * unit - a.y()};
+        }
+        if (objectSnap) {
+          if (!matches.x.lines.empty())
+            change.setX(matches.x.correction);
+          if (!matches.y.lines.empty())
+            change.setY(matches.y.correction);
+        }
+        if (book->snap && book->guides) {
           double nearest = 7 / view.m11();
           for (auto point :
-               {a, r.center(), r.bottomRight(), r.bottomLeft(), r.topRight()})
+               {visual.topLeft(), visual.center(), visual.bottomRight(),
+                visual.bottomLeft(), visual.topRight()})
             for (auto l : page().lines) {
               auto v = project(point, l) - point;
-              double length = std::hypot(v.x(), v.y());
-              if (length < nearest) {
-                nearest = length;
+              double distance = std::hypot(v.x(), v.y());
+              if (distance < nearest) {
+                nearest = distance;
                 change = v;
+                matches = {};
               }
             }
         }
+        if (!objectSnap && book->snap)
+          matches =
+              smartSnap(*book, sheet, selectionLeaves(page(), ids()),
+                        visual.translated(change), snapPixels / view.m11());
         r.translate(change);
+      }
+      if (!many.empty()) {
+        auto delta = r.toRect().topLeft() - original.topLeft();
+        QRect bounds;
+        for (int id : selectionLeaves(page(), many))
+          bounds |= page().bounds(id);
+        QPoint limited(
+            qBound(-bounds.x(), delta.x(), paper().right() - bounds.right()),
+            qBound(-bounds.y(), delta.y(), paper().bottom() - bounds.bottom()));
+        if (limited != delta)
+          matches = {};
+        ghost = original.translated(limited);
+        update();
+        return;
       }
     }
     ghost = r.toRect();
@@ -718,10 +935,13 @@ public:
       update();
       return;
     }
+    auto requested = ghost;
     ghost.setSize(
         ghost.size().boundedTo(paper().size()).expandedTo(QSize(1, 1)));
     ghost.moveLeft(qBound(0, ghost.left(), paper().width() - ghost.width()));
     ghost.moveTop(qBound(0, ghost.top(), paper().height() - ghost.height()));
+    if (ghost != requested)
+      matches = {};
     update();
   }
   void mouseReleaseEvent(QMouseEvent *) override {
@@ -735,14 +955,31 @@ public:
       return;
     }
 
+    if (marquee) {
+      auto items = marqueeHits;
+      if (rubber.isNull() && background)
+        items = {background};
+      selectIds(items);
+      return;
+    }
+    auto delta = ghost.topLeft() - original.topLeft();
     auto r = ghost;
     auto g = line;
     int idx = guide;
     bool was = drawing;
     cancel();
+    if (was && idx == -4 && g.length() * view.m11() < 3) {
+      int k = hit(view.map(start));
+      if (k && !page().fixed(k))
+        toggleSelection(k);
+      return;
+    }
     if (was && g.length() >= 1)
       guideChange(idx, g);
-    else if (folder && r.isValid())
+    else if (!many.empty() && r.isValid()) {
+      if (!delta.isNull() && moveSelection)
+        moveSelection(many, delta);
+    } else if (folder && r.isValid())
       moveGroup(folder, r, angle);
     else if (r.isValid())
       moveItem(r, angle);
@@ -754,9 +991,26 @@ public:
         setCursor(Qt::OpenHandCursor);
       return;
     }
-    if (e->key() == Qt::Key_Escape)
-      cancel();
-    else
+    if (e->key() >= Qt::Key_Left && e->key() <= Qt::Key_Down && moveSelection &&
+        !ids().empty() && !drawing && !marquee && !original.isValid()) {
+      int step = book->unit == 2 ? 254 : 100;
+      if (e->modifiers() & Qt::ShiftModifier)
+        step *= 10;
+      int k = e->key();
+      moveSelection(ids(), {k == Qt::Key_Left    ? -step
+                            : k == Qt::Key_Right ? step
+                                                 : 0,
+                            k == Qt::Key_Up     ? -step
+                            : k == Qt::Key_Down ? step
+                                                : 0});
+      return;
+    }
+    if (e->key() == Qt::Key_Escape) {
+      if (!marquee && !drawing && !original.isValid())
+        selectIds({});
+      else
+        cancel();
+    } else
       QWidget::keyPressEvent(e);
   }
   void dragEnterEvent(QDragEnterEvent *e) override {

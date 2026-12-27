@@ -400,6 +400,113 @@ int main(int argc, char **argv) {
                  canvas.paper().right()) <= 1 &&
                 grouped.bounds(-2).x() - grouped.bounds(-1).x() == 70000,
             "Folder alignment changed spacing");
+    Book smart;
+    smart.margin = 10000;
+    auto &scene = smart.sheets[1];
+    scene.elements.append(
+        Element{6, {30000, 60000, 70000, 90000}, "", QColor("#255747")});
+    scene.elements.append(
+        Element{6, {142000, 35000, 70000, 90000}, "", QColor("#da8050")});
+    scene.elements.append(
+        Element{6, {330000, 60000, 70000, 90000}, "", QColor("#81455d")});
+    scene.elements.append(Element{3, {0, 0, 420000, 210000}, "", Qt::white});
+    scene.layer(-4).locked = true;
+    scene.layer(-4).z = -1;
+    scene.elements.append(
+        Element{3, {181000, 20000, 40000, 50000}, "", Qt::black});
+    scene.layer(-5).hidden = true;
+    canvas.select(0);
+    canvas.book = &smart;
+    canvas.fit();
+    app.processEvents();
+    auto at = [&](int x, int y) { return canvas.view.map(QPointF(x, y)); };
+    auto one = at(65000, 105000), two = at(177000, 80000);
+    drag(one, one);
+    drag(two, two, Qt::ShiftModifier);
+    require(canvas.many == QList<int>{-1, -2}, "Shift selection");
+    drag(one, one, Qt::ShiftModifier);
+    require(canvas.key() == -2 && canvas.many.empty(), "Shift toggle");
+    drag(at(20000, 18000), at(250000, 165000));
+    require(canvas.many == QList<int>{-1, -2},
+            "Marquee ignored locks or visibility");
+    canvas.grab().save("selection.png");
+    canvas.moveSelection = [&](QList<int> selected, QPoint by) {
+      scene = translateSelection(scene, selected, by, canvas.paper());
+    };
+    drag(one, at(76000, 117000), Qt::AltModifier);
+    require(scene.bounds(-1).x() == 41000 && scene.bounds(-2).x() == 153000 &&
+                scene.bounds(-1).y() == 72000 && scene.bounds(-2).y() == 47000,
+            "Multi drag");
+    scene = translateSelection(scene, canvas.many, {-11000, -12000},
+                               canvas.paper());
+    canvas.select(0);
+    canvas.moveItem = [&](QRect rect, double) {
+      scene.elements[1].rect = rect;
+    };
+    auto downAt = [&](QPointF pt) {
+      QMouseEvent event(QEvent::MouseButtonPress, pt, pt, Qt::LeftButton,
+                        Qt::LeftButton, Qt::NoModifier);
+      canvas.mousePressEvent(&event);
+    };
+    auto moveTo = [&](QPointF pt) {
+      QMouseEvent event(QEvent::MouseMove, pt, pt, Qt::NoButton, Qt::LeftButton,
+                        Qt::NoModifier);
+      canvas.mouseMoveEvent(&event);
+    };
+    downAt(two);
+    moveTo(at(216000, 104000));
+    require(canvas.ghost.topLeft() == QPoint(180000, 60000) &&
+                canvas.matches.x.lines.size() == 2 &&
+                !canvas.matches.y.lines.empty(),
+            "Equal spacing and edge snap");
+    canvas.grab().save("snap.png");
+    canvas.keyPressEvent(&escape);
+    require(!canvas.ghost.isValid() && canvas.matches.x.lines.empty() &&
+                scene.bounds(-2).x() == 142000,
+            "Escape clears preview");
+    canvas.objectSnap = false;
+    downAt(two);
+    moveTo(at(216000, 104000));
+    require(canvas.ghost.x() == 181000 && !canvas.matches.y.lines.empty(),
+            "Guide-only mode");
+    canvas.cancel();
+    canvas.objectSnap = true;
+    canvas.smartGuides = false;
+    drag(two, at(216000, 104000));
+    require(scene.bounds(-2).topLeft() == QPoint(180000, 60000),
+            "Snap without guide overlay");
+    canvas.smartGuides = true;
+    canvas.zoomTo(2, canvas.centerPoint());
+    app.processEvents();
+    auto zoomCenter = at(215000, 105000);
+    downAt(zoomCenter);
+    moveTo(zoomCenter + QPointF(4, 4));
+    require(canvas.ghost.topLeft() == QPoint(180000, 60000),
+            "Zoomed four-pixel snap");
+    moveTo(zoomCenter + QPointF(8, 8));
+    require(canvas.ghost.x() > 181000 && canvas.ghost.y() > 61000,
+            "Zoomed eight-pixel release");
+    canvas.cancel();
+    canvas.fit();
+    app.processEvents();
+    drag(one, one, Qt::ControlModifier);
+    require(canvas.many.size() == 2, "Ctrl-click multi-selection");
+    QKeyEvent nudge(QEvent::KeyPress, Qt::Key_Right, Qt::ShiftModifier);
+    canvas.keyPressEvent(&nudge);
+    require(scene.bounds(-1).x() == 31000 && scene.bounds(-2).x() == 181000,
+            "Selection nudge");
+    scene = translateSelection(scene, canvas.many, {-1000, 0}, canvas.paper());
+    canvas.select(-2);
+    auto far = smartSnap(smart, 1, {-2}, {181000, 61000, 70000, 90000}, 500);
+    require(far.x.lines.empty() && far.y.lines.empty(), "Snap threshold");
+    auto near = smartSnap(smart, 1, {-2}, {181000, 61000, 70000, 90000}, 1500);
+    require(near.offset() == QPointF(-1000, -1000),
+            "Ignore hidden and moving targets");
+    auto margins = smartSnap(smart, 1, {-2}, {9100, 10900, 70000, 90000}, 1500);
+    require(margins.offset() == QPointF(900, -900), "Margin snap");
+    auto edge = canvas.grips(scene.bounds(-2), 0).at(3);
+    drag(edge, at(329000, 105000));
+    require(scene.bounds(-2).right() == 329999, "Resize snap");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();
