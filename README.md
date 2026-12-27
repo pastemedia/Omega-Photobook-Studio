@@ -1,18 +1,25 @@
-# Omega Photobook Studio · 0.11 multi-album preview
+# Omega Photobook Studio · 0.12 photo placement preview
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.11.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.12.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.11 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.12 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+
+## Photo placement and template management
+
+- **Drag photos** from the library or File Explorer. Drop JPEG, PNG or TIFF files onto a frame to replace the photo and reset the crop and caption. A green highlight marks the target. A red outline protects pinned or locked frames. When dropping several photos on a frame, extras fill available placeholders on that sheet in frame order. Surplus photos stay in the library.
+- **Drop on open canvas** to add up to 36 photos on that page. A single photo centres on the pointer, with its edges kept inside the page. Multiple photos form a compact grid. Existing artwork stays in position. Ctrl+Z undoes the placement and any new imports together.
+- **Auto fill placeholders** (Ctrl+Shift+F) works on the current sheet or the entire album. Choose unused photos, unused favourites or a manual selection. Selection allows reuse of previously placed images. Library order keeps the original sequence. Best fit picks the closest available aspect ratio for each frame. Review the proposed sheets in Preview, then press Fill frames. Hidden, locked and pinned frames are skipped. Ctrl+Z reverses the full operation.
+- **Template manager** lets you search names, type or reuse a category, star favourites, rename templates and move local copies to the recycle bin. Category and favourite settings stay on this computer in Templates/catalog.ini. Imported originals remain unchanged.
 
 ## Albums and reusable templates
 
 - **Work in tabs.** Open one or more albums with Ctrl+O. Ctrl+N creates a new album. Ctrl+Tab and Ctrl+Shift+Tab cycle through tabs. Ctrl+W closes one. A dot marks unsaved changes. Each tab keeps its own undo history, sheet, selection, zoom, pan and photo filter. Opening the same file again selects its tab.
-- **Save as template** writes an editable .otemplate for the entire album. The default Templates folder appears in the gallery. Use Browse for files stored elsewhere. The template keeps text, titles, artwork, guides and folder names. Review personal wording before sharing. Original photos, photo names, crops and frame captions are removed. Sheets, folders and photo frames are unlocked for reuse.
-- **Templates** previews each sheet. Start a new album or replace a matching cover or spread of the same size. Replacement keeps photos in frame order, resets crops and leaves surplus photos in the library. Unlock and unpin existing artwork first. Undo with Ctrl+Z.
+- **Save as template** writes an editable .otemplate for the entire album. The default Templates folder appears in the gallery. Use Import template to add a local copy of a design stored elsewhere. The template keeps text, titles, artwork, guides and folder names. Review personal wording before sharing. Original photos, photo names, crops and frame captions are removed. Sheets, folders and photo frames are unlocked for reuse.
+- **Template manager** previews each sheet. Start a new album or replace a matching cover or spread of the same size. Replacement keeps photos in frame order, resets crops and leaves surplus photos in the library. Unlock and unpin existing artwork first. Undo with Ctrl+Z.
 - **Fill placeholders.** Import photos, select a placeholder frame, then double-click a library photo. Check the remaining count in the library and run Preflight before exporting. Unfilled frames appear in output.
 
 ## Selection editing

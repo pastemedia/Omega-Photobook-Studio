@@ -1,4 +1,5 @@
 #include "designer.h"
+#include "placement.h"
 #include "production.h"
 #include "tools_ui.h"
 #include <QtWidgets>
@@ -707,6 +708,151 @@ class Studio : public QMainWindow, private Document {
     dirty = needsRecovery = true;
     refresh();
   }
+  QStringList chosenPhotos() const {
+    QStringList ids;
+    for (int i = 0; i < photos->count(); ++i)
+      if (photos->item(i)->isSelected())
+        ids << photos->item(i)->data(Qt::UserRole).toString();
+    return ids;
+  }
+  bool dropPhotos(int target, QPoint point, QStringList paths) {
+    bool done = false;
+    run([&] {
+      QStringList keys = paths.empty() ? chosenPhotos() : QStringList{};
+      QList<int> placed;
+      edit([&] {
+        for (auto path : paths) {
+          QFile f(path);
+          require(QFileInfo(path).isFile() && f.open(QIODevice::ReadOnly) &&
+                      f.size() <= 128 * 1024 * 1024,
+                  "Cannot open " + path);
+          keys << b.add(path, f.readAll());
+        }
+        keys.removeDuplicates();
+        placed = placePhotos(b, canvas->sheet, target, point, keys);
+      });
+      canvas->selectIds(placed);
+      canvas->setFocus();
+      done = true;
+      statusBar()->showMessage(
+          QString("%1 placed   •   %2 extra in library   •   Ctrl+Z to undo")
+              .arg(placed.size())
+              .arg(keys.size() - placed.size()),
+          6000);
+    });
+    return done;
+  }
+  void autoFill() {
+    QDialog dlg(this);
+    dlg.setWindowTitle("Auto fill placeholders");
+    dlg.setMinimumWidth(420);
+    auto form = new QFormLayout(&dlg);
+    auto scope = new QComboBox;
+    scope->addItems({"Entire album", "Current sheet"});
+    auto source = new QComboBox;
+    auto selected = chosenPhotos();
+    source->addItems({"Unused photos", "Unused favourites",
+                      QString("Selected photos (%1)").arg(selected.size())});
+    auto mode = new QComboBox;
+    mode->addItems({"Library order", "Best fit for each frame"});
+    form->addRow("Fill", scope);
+    form->addRow("From", source);
+    form->addRow("Match", mode);
+    auto proof = new QLabel;
+    proof->setAlignment(Qt::AlignCenter);
+    proof->setStyleSheet("background:#e7ece9;border-radius:6px;padding:8px");
+    auto previewSheets = new QComboBox;
+    form->addRow("Preview", previewSheets);
+    form->addRow(proof);
+    auto summary = new QLabel;
+    summary->setStyleSheet("background:#e0eee9;padding:14px;border-radius:6px");
+    form->addRow(summary);
+    auto note = new QLabel;
+    note->setWordWrap(true);
+    form->addRow(note);
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto fill = buttons->addButton("Fill frames", QDialogButtonBox::AcceptRole);
+    fill->setStyleSheet(
+        "QPushButton{background:#20564b;color:white;padding:8px} "
+        "QPushButton:disabled{background:#cfdad5;color:#53655e}");
+    form->addRow(buttons);
+    FillPlan plan;
+    Book draft;
+    auto showSheet = [&] {
+      if (previewSheets->currentIndex() >= 0)
+        proof->setPixmap(
+            thumbnail(draft, previewSheets->currentData().toInt(), {380, 180}));
+    };
+    connect(previewSheets, &QComboBox::currentIndexChanged, &dlg, showSheet);
+    auto preview = [&] {
+      QStringList pool;
+      for (auto &id : std::as_const(b.order))
+        if (source->currentIndex() != 1 || b.assets.constFind(id)->favorite)
+          pool << id;
+      bool explicitSelection = source->currentIndex() == 2;
+      plan = planFill(b, scope->currentIndex() ? canvas->sheet : -1,
+                      explicitSelection ? selected : pool,
+                      mode->currentIndex() == 1, !explicitSelection);
+      QSignalBlocker block(previewSheets);
+      int old = previewSheets->currentData().toInt();
+      bool hadSheet = previewSheets->currentIndex() >= 0;
+      previewSheets->clear();
+      bool available = !plan.changes.empty();
+      previewSheets->setEnabled(available);
+      proof->setVisible(available);
+      if (available) {
+        draft = b;
+        applyFill(draft, plan);
+        int last = -1;
+        for (auto &change : std::as_const(plan.changes)) {
+          if (change.sheet == last)
+            continue;
+          last = change.sheet;
+          previewSheets->addItem(pages->item(last)->text().section('\n', 0, 0),
+                                 last);
+        }
+        if (hadSheet)
+          previewSheets->setCurrentIndex(qMax(0, previewSheets->findData(old)));
+        showSheet();
+      } else
+        previewSheets->addItem("No frames to preview");
+      summary->setText(QString("<b>%1 of %2</b> empty frames will be "
+                               "filled<br>%3 locked, pinned or hidden")
+                           .arg(plan.changes.size())
+                           .arg(plan.empty)
+                           .arg(plan.protectedCount));
+      note->setText(
+          !plan.empty ? "No placeholders here. Open Template manager to choose "
+                        "a design."
+          : plan.changes.empty()
+              ? "Choose another source, import photos or unlock placeholders."
+          : explicitSelection
+              ? "Selected photos may already appear elsewhere in this album. "
+                "Existing placements stay intact."
+              : "Each photo is used once. Existing placements stay intact. "
+                "Undo the entire fill with Ctrl+Z.");
+      fill->setEnabled(!plan.changes.empty());
+    };
+    for (auto combo : {scope, source, mode})
+      connect(combo, &QComboBox::currentIndexChanged, &dlg, preview);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    preview();
+    if (!dlg.exec() || plan.changes.empty())
+      return;
+    edit(
+        [&] {
+          applyFill(b, plan);
+          canvas->sheet = plan.changes.first().sheet;
+        },
+        true);
+    statusBar()->showMessage(
+        QString(
+            "%1 frames filled   •   %2 remaining in range   •   Ctrl+Z to undo")
+            .arg(plan.changes.size())
+            .arg(plan.empty - plan.changes.size()),
+        7000);
+  }
   void place() {
     require(photos->currentItem(), "Select a photograph");
     auto key = photos->currentItem()->data(Qt::UserRole).toString();
@@ -892,8 +1038,7 @@ class Studio : public QMainWindow, private Document {
         applyTemplate(b, canvas->sheet, choice->design, choice->sheet);
       });
     statusBar()->showMessage(
-        "Select a photo frame and double-click a library photo to fill it.",
-        8000);
+        "Drag photos onto frames or choose Auto fill placeholders.", 8000);
   }
   void importPhotos() {
     auto paths = QFileDialog::getOpenFileNames(
@@ -1058,6 +1203,21 @@ public:
       QTimer::singleShot(200, [] {
         if (auto dlg =
                 qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+          for (auto button : dlg->findChildren<QPushButton *>()) {
+            if (button->text() == "☆ Favourite")
+              button->click();
+            if (button->text() == "Category…") {
+              QTimer::singleShot(50, [] {
+                if (auto input = qobject_cast<QInputDialog *>(
+                        QApplication::activeModalWidget())) {
+                  input->setTextValue("Wedding");
+                  input->accept();
+                }
+              });
+              button->click();
+            }
+          }
+          dlg->findChild<QCheckBox *>()->setChecked(true);
           dlg->grab().save("gallery.png");
           dlg->accept();
         }
@@ -1066,6 +1226,30 @@ public:
       require(card && card->name == "Card" && card->design.assets.size() == 1 &&
                   card->design.assets.first().placeholder(),
               "Gallery preview");
+      QSettings prefs(library.filePath("catalog.ini"), QSettings::IniFormat);
+      auto prefix = digest("Card.otemplate") + "/";
+      require(prefs.value(prefix + "star").toBool() &&
+                  prefs.value(prefix + "category").toString() == "Wedding",
+              "Template metadata");
+      if (QFile::exists("clipboard.ophoto")) {
+        auto asset = Book::open("clipboard.ophoto").assets.first();
+        auto key = card->design.add(asset.name, asset.bytes);
+        load(card->design, {});
+        QTimer::singleShot(100, [] {
+          if (auto dlg =
+                  qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            dlg->grab().save("autofill.png");
+            dlg->accept();
+          }
+        });
+        autoFill();
+        require(past.size() == 1 && b.sheets[0].frames[0].asset == key &&
+                    b.assets.value(b.sheets[1].frames[0].asset).placeholder(),
+                "Partial album fill");
+        dirty = false;
+        closeTab(current);
+        switchTo(source);
+      }
     }
     if (QFile::exists("clipboard.ophoto")) {
       load(Book::open("clipboard.ophoto"), "clipboard.ophoto");
@@ -1113,15 +1297,17 @@ public:
         canvas->selectIds(ids);
       });
     };
-    canvas->pick = [&](int i, bool drop) {
+    canvas->library = photos;
+    canvas->dropPhotos = [this](int id, QPoint point, QStringList files) {
+      return dropPhotos(id, point, files);
+    };
+    canvas->pick = [&](int i, bool) {
       canvas->selected = i;
       if (canvas->key())
         focusLayer(canvas->key());
       else
         layers->setCurrentRow(-1);
       canvas->update();
-      if (drop)
-        run([&] { place(); });
     };
     resize(1440, 900);
     setStyleSheet(
@@ -1165,7 +1351,7 @@ public:
     plus->setToolTip("New album (Ctrl+N)");
     row->addWidget(plus);
     row->addStretch();
-    auto gallery = new QPushButton("▦  Templates");
+    auto gallery = new QPushButton("▦  Template manager");
     row->addWidget(gallery);
     auto saveDesign = new QPushButton("Save as template…");
     row->addWidget(saveDesign);
@@ -1187,6 +1373,15 @@ public:
     connect(importButton, &QPushButton::clicked, this,
             [this] { run([&] { importPhotos(); }); });
     panel->addWidget(importButton);
+    auto fillButton = new QPushButton("▦   Auto fill placeholders");
+    fillButton->setToolTip("Fill empty photo frames without rearranging the "
+                           "design (Ctrl+Shift+F)");
+    connect(fillButton, &QPushButton::clicked, this,
+            [this] { run([&] { autoFill(); }); });
+    panel->addWidget(fillButton);
+    photos->setToolTip(
+        "Drag photos onto a frame to replace or onto blank space to add.");
+    search->setClearButtonEnabled(true);
     panel->addWidget(search);
     panel->addWidget(photos);
     panel->addWidget(info);
@@ -1397,7 +1592,10 @@ public:
         [&] { switchTo((current + tabs->count() - 1) % tabs->count()); },
         "Ctrl+Shift+Tab");
     fileMenu->addSeparator();
-    action(fileMenu, "Custom templates…", [&] { useTemplate(); });
+    action(
+        album, "Auto fill placeholders…", [this] { autoFill(); },
+        "Ctrl+Shift+F");
+    action(fileMenu, "Template manager…", [&] { useTemplate(); });
     connect(gallery, &QPushButton::clicked, fileMenu->actions().last(),
             &QAction::trigger);
     action(fileMenu, "Save album as template…", [&] { saveTemplate(); });

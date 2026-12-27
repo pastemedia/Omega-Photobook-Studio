@@ -1,0 +1,134 @@
+#include "placement.h"
+#include <cmath>
+
+static bool editable(const Spread &s, int frame) {
+  return !s.fixed(frame + 1) && !s.hidden(s.frames.at(frame).layer);
+}
+static void replacePhoto(Frame &frame, const QString &key) {
+  frame.asset = key;
+  frame.zoom = 1;
+  frame.x = frame.y = .5;
+  frame.caption.clear();
+}
+
+FillPlan planFill(const Book &book, int index, QStringList candidates,
+                  bool bestFit, bool unusedOnly) {
+  FillPlan result;
+  QSet<QString> excluded;
+  if (unusedOnly)
+    for (const auto &sheet : book.sheets)
+      for (const auto &f : sheet.frames)
+        excluded.insert(f.asset);
+  struct Candidate {
+    QString id;
+    double ratio;
+  };
+  QList<Candidate> pool;
+  for (const auto &id : std::as_const(candidates)) {
+    auto asset = book.assets.constFind(id);
+    if (asset == book.assets.end() || excluded.contains(id) ||
+        asset->placeholder())
+      continue;
+    excluded.insert(id);
+    pool.append(
+        Candidate{id, double(asset->pixels.width()) / asset->pixels.height()});
+  }
+  for (int i = 0; i < book.sheets.size(); ++i) {
+    if (index >= 0 && index != i)
+      continue;
+    const auto &sheet = book.sheets.at(i);
+    for (int j = 0; j < sheet.frames.size(); ++j) {
+      const auto &frame = sheet.frames.at(j);
+      if (!book.assets.constFind(frame.asset)->placeholder())
+        continue;
+      ++result.empty;
+      if (!editable(sheet, j)) {
+        ++result.protectedCount;
+        continue;
+      }
+      if (pool.empty())
+        continue;
+      int pick = 0;
+      if (bestFit) {
+        double ratio = double(frame.rect.width()) / frame.rect.height(),
+               best = 0;
+        for (int k = 0; k < pool.size(); ++k) {
+          double fit = qMin(ratio / pool.at(k).ratio, pool.at(k).ratio / ratio);
+          if (fit > best) {
+            best = fit;
+            pick = k;
+          }
+          if (best == 1)
+            break;
+        }
+      }
+      result.changes.append(PhotoSlot{i, j, pool.takeAt(pick).id});
+    }
+  }
+  return result;
+}
+void applyFill(Book &book, const FillPlan &plan) {
+  for (const auto &change : plan.changes) {
+    auto &s = book.sheets[change.sheet];
+    auto &f = s.frames[change.frame];
+    require(editable(s, change.frame) &&
+                book.assets.constFind(f.asset)->placeholder() &&
+                book.assets.contains(change.asset),
+            "The frame or photo changed. Try filling again.");
+    replacePhoto(f, change.asset);
+  }
+}
+QList<int> placePhotos(Book &b, int index, int target, QPoint point,
+                       QStringList keys) {
+  auto &s = b.sheets[index];
+  keys.removeDuplicates();
+  require(!keys.isEmpty() && !s.locked, "Select photos and unlock this sheet.");
+  for (const auto &id : std::as_const(keys))
+    require(b.assets.contains(id) && !b.assets.constFind(id)->placeholder(),
+            "Choose library photos.");
+  QList<int> ids;
+  if (target) {
+    require(target > 0 && target <= s.frames.size() && editable(s, target - 1),
+            "Unlock or unpin this photo first.");
+    replacePhoto(s.frames[target - 1], keys.takeFirst());
+    ids << target;
+    auto fill = planFill(b, index, keys, false, false);
+    applyFill(b, fill);
+    for (const auto &c : fill.changes)
+      ids << c.frame + 1;
+    return ids;
+  }
+  require(keys.size() <= 36, "Drop up to 36 photos at once or use Auto fill.");
+  int page = b.width, h = b.height;
+  int x0 = point.x() >= page && b.span(index) > page ? page : 0;
+  int cols = qCeil(std::sqrt(double(keys.size()))),
+      rows = (keys.size() + cols - 1) / cols;
+  int w = page * (keys.size() == 1 ? .55 : .85),
+      height = h * (keys.size() == 1 ? .55 : .85);
+  int left = qBound(x0, point.x() - w / 2, x0 + page - w),
+      top = qBound(0, point.y() - height / 2, h - height);
+  int z = 0;
+  for (int k : s.stack(true))
+    if (!s.layer(k).parent)
+      s.layer(k).z = z++;
+  for (int i = 0; i < keys.size(); ++i) {
+    auto sz = b.assets.constFind(keys.at(i))->pixels;
+    QSize cell(w / cols, height / rows);
+    if (keys.size() > 1)
+      cell *= .96;
+    auto size = sz.scaled(cell, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+    QRect rect(QPoint(), size);
+    rect.moveCenter(
+        keys.size() == 1
+            ? point
+            : QPoint(left + (2 * (i % cols) + 1) * w / (2 * cols),
+                     top + (2 * (i / cols) + 1) * height / (2 * rows)));
+    rect.moveLeft(qBound(x0, rect.left(), x0 + page - rect.width()));
+    rect.moveTop(qBound(0, rect.top(), h - rect.height()));
+    Frame f{keys.at(i), rect};
+    f.layer.z = z++;
+    s.frames << f;
+    ids << int(s.frames.size());
+  }
+  return ids;
+}

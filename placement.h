@@ -1,0 +1,15 @@
+#pragma once
+#include "album.h"
+struct PhotoSlot {
+  int sheet, frame;
+  QString asset;
+};
+struct FillPlan {
+  QList<PhotoSlot> changes;
+  int empty = 0, protectedCount = 0;
+};
+FillPlan planFill(const Book &, int sheet, QStringList candidates, bool bestFit,
+                  bool unusedOnly = true);
+void applyFill(Book &, const FillPlan &);
+QList<int> placePhotos(Book &, int sheet, int target, QPoint point,
+                       QStringList keys);

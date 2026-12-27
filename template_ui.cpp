@@ -6,16 +6,56 @@ std::optional<TemplateChoice> templateGallery(QWidget *parent,
                                               QString directory,
                                               const Book &album, int active) {
   QDialog dlg(parent);
-  dlg.setWindowTitle("Custom templates");
-  dlg.resize(760, 520);
-  auto layout = new QVBoxLayout(&dlg);
+  dlg.setWindowTitle("Template manager");
+  dlg.resize(1050, 580);
+  QDir dir(directory);
+  QSettings catalog(dir.filePath("catalog.ini"), QSettings::IniFormat);
+  auto outer = new QHBoxLayout(&dlg);
+  auto side = new QWidget;
+  side->setFixedWidth(235);
+  auto sidebar = new QVBoxLayout(side);
+  sidebar->setContentsMargins(0, 0, 0, 0);
+  outer->addWidget(side);
+  auto layout = new QVBoxLayout;
+  outer->addLayout(layout, 1);
+  auto search = new QLineEdit;
+  search->setPlaceholderText("Find a template");
+  search->setClearButtonEnabled(true);
+  auto filter = new QComboBox;
+  auto favourites = new QCheckBox("★  Favourites only");
+  auto list = new QListWidget;
+  auto browse = new QPushButton("＋   Import template…");
+  sidebar->addWidget(new QLabel("<b>MY TEMPLATES</b>"));
+  sidebar->addWidget(search);
+  sidebar->addWidget(filter);
+  sidebar->addWidget(favourites);
+  sidebar->addWidget(list, 1);
+  sidebar->addWidget(browse);
   auto header = new QHBoxLayout;
-  auto list = new QComboBox;
-  auto browse = new QPushButton("Browse…");
-  header->addWidget(new QLabel("<b>ALBUM TEMPLATE</b>"));
-  header->addWidget(list, 1);
-  header->addWidget(browse);
+  auto title = new QLabel;
+  title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  title->setTextFormat(Qt::PlainText);
+  title->setStyleSheet("font-weight:bold;font-size:16px");
+  auto star = new QPushButton;
+  auto assign = new QPushButton("Category…");
+  auto rename = new QPushButton("Rename…");
+  auto trash = new QPushButton("Remove");
+  header->addWidget(title, 1);
+  for (auto button : {star, assign, rename, trash})
+    header->addWidget(button);
   layout->addLayout(header);
+  auto filename = [&]() {
+    return list->currentItem()
+               ? list->currentItem()->data(Qt::UserRole).toString()
+               : QString();
+  };
+  auto key = [](QString file) { return digest(file.toUtf8()) + "/"; };
+  auto favourite = [&](QString file) {
+    return catalog.value(key(file) + "star", false).toBool();
+  };
+  auto category = [&](QString file) {
+    return catalog.value(key(file) + "category").toString();
+  };
   auto summary = new QLabel;
   layout->addWidget(summary);
   auto sheets = new QListWidget;
@@ -49,19 +89,31 @@ std::optional<TemplateChoice> templateGallery(QWidget *parent,
                 "current sheet and page size.");
   };
   QObject::connect(sheets, &QListWidget::currentRowChanged, &dlg, update);
+  QString displayed;
   auto preview = [&] {
+    auto file = filename();
+    star->setText(favourite(file) ? "★ Favourite" : "☆ Favourite");
+    if (!file.isEmpty() && displayed == file && create->isEnabled())
+      return;
+    displayed = file;
     sheets->clear();
     create->setEnabled(false);
     apply->setEnabled(false);
     hint->clear();
-    if (list->currentIndex() < 0) {
-      summary->setText("Save your first album template from File or browse for "
+    title->setToolTip(QFileInfo(file).completeBaseName());
+    title->setText(title->fontMetrics().elidedText(title->toolTip(),
+                                                   Qt::ElideMiddle, 260));
+
+    for (auto button : {star, assign, rename, trash})
+      button->setEnabled(!file.isEmpty());
+    if (file.isEmpty()) {
+      summary->setText("No matches. Clear filters, save a design or import "
                        "an .otemplate file.");
       return;
     }
     try {
-      choice.name = list->currentText();
-      choice.design = makeTemplate(Book::open(list->currentData().toString()));
+      choice.name = QFileInfo(file).completeBaseName();
+      choice.design = makeTemplate(Book::open(dir.filePath(file)));
       const auto &b = choice.design;
       summary->setText(QString("%1 pages    •    %2 × %3 mm per page    •    "
                                "Select a sheet to reuse its layout")
@@ -84,20 +136,137 @@ std::optional<TemplateChoice> templateGallery(QWidget *parent,
       summary->setText(QString::fromUtf8(e.what()));
     }
   };
-  auto add = [&](QFileInfo f) {
-    list->addItem(f.completeBaseName(), f.absoluteFilePath());
+  auto reload = [&](QString select) {
+    catalog.sync();
+    if (catalog.status() != QSettings::NoError)
+      QMessageBox::warning(&dlg, "Template manager",
+                           "Cannot save template preferences.");
+    auto files = dir.entryList({"*.otemplate"}, QDir::Files,
+                               QDir::Name | QDir::IgnoreCase);
+    QStringList categories;
+    for (auto file : files)
+      if (!category(file).isEmpty())
+        categories << category(file);
+    categories.removeDuplicates();
+    categories.sort(Qt::CaseInsensitive);
+    QSignalBlocker block(filter), rows(list);
+    auto previous = filter->currentData();
+    filter->clear();
+    filter->addItem("All categories");
+    filter->addItem("Uncategorised", QString(""));
+    for (auto cat : categories)
+      filter->addItem(cat, cat);
+    if (previous.isValid())
+      filter->setCurrentIndex(qMax(0, filter->findData(previous)));
+    list->clear();
+    int row = 0;
+    for (auto file : files) {
+      auto cat = category(file);
+      QString name = QFileInfo(file).completeBaseName();
+      if ((favourites->isChecked() && !favourite(file)) ||
+          (filter->currentIndex() > 0 &&
+           cat != filter->currentData().toString()) ||
+          !name.contains(search->text().trimmed(), Qt::CaseInsensitive))
+        continue;
+      if (file == select)
+        row = list->count();
+      auto item = new QListWidgetItem(
+          (favourite(file) ? QString("★  ") : QString()) + name + "\n" +
+              (cat.isEmpty() ? "Uncategorised" : cat),
+          list);
+      item->setData(Qt::UserRole, file);
+      item->setToolTip(name);
+    }
+    list->setCurrentRow(row);
+    preview();
   };
-  for (auto f :
-       QDir(directory).entryInfoList({"*.otemplate"}, QDir::Files, QDir::Time))
-    add(f);
-  QObject::connect(list, &QComboBox::currentIndexChanged, &dlg, preview);
+  auto reset = [&](QString file) {
+    QSignalBlocker a(search), b(filter), c(favourites);
+    filter->setCurrentIndex(0);
+    search->clear();
+    favourites->setChecked(false);
+    reload(file);
+  };
+  QObject::connect(list, &QListWidget::currentRowChanged, &dlg, preview);
+  QObject::connect(filter, &QComboBox::currentIndexChanged, &dlg,
+                   [&] { reload(filename()); });
+  QObject::connect(favourites, &QCheckBox::toggled, &dlg,
+                   [&] { reload(filename()); });
+  QObject::connect(search, &QLineEdit::textChanged, &dlg,
+                   [&] { reload(filename()); });
+  QObject::connect(star, &QPushButton::clicked, &dlg, [&] {
+    auto file = filename();
+    catalog.setValue(key(file) + "star", !favourite(file));
+    reload(file);
+  });
+  QObject::connect(assign, &QPushButton::clicked, &dlg, [&] {
+    auto file = filename();
+    QStringList options = {""};
+    for (int i = 2; i < filter->count(); ++i)
+      options << filter->itemText(i);
+    bool ok = false;
+    auto cat = QInputDialog::getItem(
+                   &dlg, "Category",
+                   "Choose or type a category. Leave blank to clear.", options,
+                   qMax(0, options.indexOf(category(file))), true, &ok)
+                   .simplified();
+    if (!ok)
+      return;
+    catalog.setValue(key(file) + "category", cat);
+    reset(file);
+  });
+  QObject::connect(rename, &QPushButton::clicked, &dlg, [&] {
+    auto file = filename();
+    auto name = QInputDialog::getText(&dlg, "Rename template", "Template name",
+                                      QLineEdit::Normal,
+                                      QFileInfo(file).completeBaseName())
+                    .trimmed();
+    if (name.isEmpty() || name == QFileInfo(file).completeBaseName())
+      return;
+    auto next = name + ".otemplate";
+    if (name.contains('/') || name.contains('\\') || name.contains(':') ||
+        dir.exists(next) || !dir.rename(file, next)) {
+      QMessageBox::warning(&dlg, "Rename template",
+                           "Choose a valid, unused filename.");
+      return;
+    }
+    catalog.setValue(key(next) + "star", favourite(file));
+    catalog.setValue(key(next) + "category", category(file));
+    catalog.remove(key(file));
+    reset(next);
+  });
+  QObject::connect(trash, &QPushButton::clicked, &dlg, [&] {
+    auto file = filename();
+    if (QMessageBox::question(&dlg, "Remove template",
+                              "Move " + file + " to the recycle bin?",
+                              QMessageBox::Yes | QMessageBox::Cancel,
+                              QMessageBox::Cancel) != QMessageBox::Yes)
+      return;
+    if (!QFile::moveToTrash(dir.filePath(file))) {
+      QMessageBox::warning(&dlg, "Remove template",
+                           "Could not move this file to the recycle bin.");
+      return;
+    }
+    catalog.remove(key(file));
+    reload({});
+  });
   QObject::connect(browse, &QPushButton::clicked, &dlg, [&] {
-    auto path = QFileDialog::getOpenFileName(&dlg, "Open template", directory,
+    auto path = QFileDialog::getOpenFileName(&dlg, "Import a copy", {},
                                              "Omega template (*.otemplate)");
     if (path.isEmpty())
       return;
-    add(QFileInfo(path));
-    list->setCurrentIndex(list->count() - 1);
+    QFileInfo src(path);
+    auto file = src.fileName();
+    try {
+      if (src.absoluteDir() != dir) {
+        for (int i = 2; dir.exists(file); ++i)
+          file = src.completeBaseName() + QString(" (%1).otemplate").arg(i);
+        makeTemplate(Book::open(path)).save(dir.filePath(file));
+      }
+      reset(file);
+    } catch (std::exception &e) {
+      QMessageBox::warning(&dlg, "Cannot import", QString::fromUtf8(e.what()));
+    }
   });
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg,
                    &QDialog::reject);
@@ -112,8 +281,8 @@ std::optional<TemplateChoice> templateGallery(QWidget *parent,
       dlg.accept();
     }
   });
-  preview();
-  if (!dlg.exec())
+  reload({});
+  if (!dlg.exec() || !create->isEnabled())
     return {};
   return choice;
 }

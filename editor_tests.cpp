@@ -1,4 +1,5 @@
 #include "canvas.h"
+#include "placement.h"
 #include "tools_ui.h"
 #include "workspace.h"
 #include <QtWidgets>
@@ -682,6 +683,72 @@ int main(int argc, char **argv) {
       refused = true;
     }
     require(refused, "Reject incompatible template");
+    Book filling = cardLayout;
+    auto wide = filling.add("wide.png", bytes);
+    QImage vertical(150, 300, QImage::Format_RGB32);
+    vertical.fill(Qt::blue);
+    QByteArray portraitBytes;
+    QBuffer verticalBuffer(&portraitBytes);
+    verticalBuffer.open(QIODevice::WriteOnly);
+    vertical.save(&verticalBuffer, "PNG");
+    auto tall = filling.add("tall.png", portraitBytes);
+    filling.sheets[1].frames[0].rect = {10000, 20000, 60000, 120000};
+    filling.sheets[0].locked = true;
+    auto planned = planFill(filling, -1, {wide, tall, tall}, true);
+    require(planned.empty == 2 && planned.protectedCount == 1 &&
+                planned.changes.size() == 1 &&
+                planned.changes.first().asset == tall,
+            "Best fit and locked cover");
+    applyFill(filling, planned);
+    filling.sheets[0].locked = false;
+    require(planFill(filling, 0, {tall}, false).changes.empty(),
+            "Exclude used photos");
+    require(planFill(filling, 0, {tall}, false, false).changes.size() == 1,
+            "Explicit reuse");
+    filling.sheets[0].frames[0].pinned = true;
+    require(planFill(filling, -1, {wide}, false).changes.empty(),
+            "Protected placeholder");
+    auto previous = filling.sheets[1].frames[0].rect;
+    auto newIds = placePhotos(filling, 1, 0, {419999, 209999}, {wide, tall});
+    require(newIds.size() == 2 &&
+                filling.sheets[1].frames[0].rect == previous &&
+                filling.sheets[1].frames[1].rect.left() >= filling.width,
+            "Free placement");
+    auto placedId = filling.sheets[1].frames[0].id;
+    placePhotos(filling, 1, 1, {}, {wide});
+    require(filling.sheets[1].frames[0].asset == wide &&
+                filling.sheets[1].frames[0].id == placedId,
+            "Replace in place");
+    filling.check();
+    Canvas surface;
+    surface.book = &filling;
+    surface.resize(850, 500);
+    surface.show();
+    surface.grab();
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(QDir::current().filePath("test.png"))});
+    bool received = false;
+    surface.dropPhotos = [&](int target, QPoint, QStringList paths) {
+      received = target == 1 && paths.size() == 1;
+      return received;
+    };
+    auto dropPoint = surface.view.map(previous.center());
+    QDragEnterEvent enter(dropPoint, Qt::CopyAction, &mime, Qt::LeftButton,
+                          Qt::NoModifier);
+    surface.dragEnterEvent(&enter);
+    QDragMoveEvent movePhoto(dropPoint, Qt::CopyAction, &mime, Qt::LeftButton,
+                             Qt::NoModifier);
+    surface.dragMoveEvent(&movePhoto);
+    require(enter.isAccepted() && movePhoto.isAccepted() && surface.hoverPhoto,
+            "Drop highlight");
+    QDropEvent dropPhoto(dropPoint, Qt::CopyAction, &mime, Qt::LeftButton,
+                         Qt::NoModifier);
+    surface.dropEvent(&dropPhoto);
+    require(received && dropPhoto.isAccepted() && !surface.hoverPhoto,
+            "Drop target");
+    filling.sheets[1].frames[0].pinned = true;
+    surface.dragMoveEvent(&movePhoto);
+    require(!movePhoto.isAccepted(), "Pinned drop refused");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();

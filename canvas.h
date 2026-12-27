@@ -484,7 +484,7 @@ public:
       p.drawText(rect().translated(w > book->width ? -int(w * s * .25) : 0, 0),
                  Qt::AlignCenter,
                  book->assets.empty()
-                     ? "Import photos to start your album"
+                     ? "Drop photos here or import from your computer"
                      : "Drag photos here or choose Page layouts");
       p.restore();
     }
@@ -565,6 +565,30 @@ public:
       auto c = input->textCursor();
       TextInteraction state{c.position(), c.anchor(), {}};
       drawType(&p, draft, &state);
+      return;
+    }
+    if (hoverPhoto) {
+      int id = hit(*hoverPhoto, true);
+      bool locked = id && page().fixed(id);
+      QColor color(locked ? "#a33f33" : "#08785c");
+      p.setPen(QPen(color, 3));
+      p.setBrush(QColor(63, 160, 130, 60));
+      if (id)
+        p.drawPolygon(view.map(outline(id)));
+      else
+        p.drawEllipse(*hoverPhoto, 15, 15);
+      QRect badge((width() - 300) / 2, height() - 48, 300, 32);
+      p.setBrush(color);
+      p.drawRoundedRect(badge, 6, 6);
+      p.setPen(Qt::white);
+      p.setFont(QWidget::font());
+      p.drawText(badge, Qt::AlignCenter,
+                 locked ? "Locked or pinned"
+                 : !id  ? "Add new frames here"
+                 : book->assets.constFind(page().frames.at(id - 1).asset)
+                         ->placeholder()
+                     ? "Fill placeholder"
+                     : "Replace photo");
       return;
     }
     if (smartGuides && !invalid)
@@ -1036,13 +1060,68 @@ public:
     } else
       QWidget::keyPressEvent(e);
   }
+  QListWidget *library = nullptr;
+  std::function<bool(int, QPoint, QStringList)> dropPhotos;
+  std::optional<QPointF> hoverPhoto;
+  bool acceptsPhotos(QDropEvent *e) const {
+    if (typing || !dropPhotos || page().locked ||
+        !(e->possibleActions() & Qt::CopyAction))
+      return false;
+    if (library && e->source() == library)
+      return true;
+    if (!e->mimeData()->hasUrls())
+      return false;
+    for (auto url : e->mimeData()->urls())
+      if (!url.isLocalFile() ||
+          !QStringList{"jpg", "jpeg", "png", "tif", "tiff"}.contains(
+              QFileInfo(url.toLocalFile()).suffix(), Qt::CaseInsensitive))
+        return false;
+    return true;
+  }
   void dragEnterEvent(QDragEnterEvent *e) override {
-    if (!typing && qobject_cast<QListWidget *>(e->source()))
-      e->acceptProposedAction();
+    if (acceptsPhotos(e)) {
+      e->setDropAction(Qt::CopyAction);
+      e->accept();
+    }
+  }
+  void dragMoveEvent(QDragMoveEvent *e) override {
+    hoverPhoto.reset();
+    update();
+    if (!acceptsPhotos(e) ||
+        !paper().contains(view.inverted().map(e->position()).toPoint())) {
+      e->ignore();
+      return;
+    }
+    hoverPhoto = e->position();
+    int id = hit(*hoverPhoto, true);
+    if (id && page().fixed(id)) {
+      e->ignore();
+      return;
+    }
+    e->setDropAction(Qt::CopyAction);
+    e->accept();
+  }
+  void dragLeaveEvent(QDragLeaveEvent *e) override {
+    hoverPhoto.reset();
+    update();
+    e->accept();
   }
   void dropEvent(QDropEvent *e) override {
-    select(hit(e->position(), true));
-    pick(selected, true);
-    e->acceptProposedAction();
+    hoverPhoto.reset();
+    update();
+    auto point = view.inverted().map(e->position()).toPoint();
+    if (!acceptsPhotos(e) || !paper().contains(point))
+      return;
+    int id = hit(e->position(), true);
+    if (id && page().fixed(id))
+      return;
+    QStringList paths;
+    if (!library || e->source() != library)
+      for (auto url : e->mimeData()->urls())
+        paths << url.toLocalFile();
+    if (dropPhotos(id, point, paths)) {
+      e->setDropAction(Qt::CopyAction);
+      e->accept();
+    }
   }
 };
