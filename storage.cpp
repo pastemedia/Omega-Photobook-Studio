@@ -1,0 +1,161 @@
+#include "album.h"
+#include <zip.h>
+namespace {
+constexpr qint64 limit = 1024LL * 1024 * 1024;
+using Zip = std::unique_ptr<zip_t, decltype(&zip_discard)>;
+QString assetPath(QString key) { return "assets/original/" + key; }
+void put(zip_t *z, QString name, const QByteArray &bytes) {
+  auto src = zip_source_buffer(z, bytes.constData(), bytes.size(), 0);
+  require(src, "Cannot prepare archive");
+  auto idx = zip_file_add(z, name.toUtf8(), src, ZIP_FL_ENC_UTF_8);
+  if (idx < 0) {
+    zip_source_free(src);
+    throw std::runtime_error("Archive entry failed");
+  }
+  zip_set_file_compression(z, idx, ZIP_CM_STORE, 0);
+}
+} // namespace
+void Book::save(QString path) const {
+  check();
+  QJsonArray pages, library;
+  for (auto &s : sheets) {
+    QJsonArray frames;
+    for (auto &f : s.frames)
+      frames.append(
+          QJsonObject{{"id", f.id},
+                      {"asset", f.asset},
+                      {"rect", QJsonArray{f.rect.x(), f.rect.y(),
+                                          f.rect.width(), f.rect.height()}},
+                      {"x", f.x},
+                      {"y", f.y},
+                      {"zoom", f.zoom},
+                      {"caption", f.caption},
+                      {"pinned", f.pinned}});
+    pages.append(QJsonObject{{"id", s.id},
+                             {"title", s.title},
+                             {"locked", s.locked},
+                             {"frames", frames}});
+  }
+  qint64 total = 0;
+  for (auto &key : order) {
+    const auto &a = assets.constFind(key).value();
+    total += a.bytes.size();
+    library.append(QJsonObject{{"id", key}, {"name", a.name}});
+  }
+  auto json = QJsonDocument(QJsonObject{{"version", 1},
+                                        {"widthUm", width},
+                                        {"heightUm", height},
+                                        {"library", library},
+                                        {"sheets", pages}})
+                  .toJson(QJsonDocument::Compact);
+  require(json.size() <= 16 * 1024 * 1024 && total + json.size() <= limit &&
+              order.size() <= 10000 && sheets.size() <= 1002,
+          "Portable project limit exceeded");
+  QTemporaryDir tmp;
+  require(tmp.isValid(), "Cannot create temporary directory");
+  QString file = tmp.filePath("book.zip");
+  Zip z(zip_open(file.toUtf8(), ZIP_CREATE | ZIP_EXCL, nullptr), zip_discard);
+  require(bool(z), "Cannot create archive");
+  put(z.get(), "manifest.json", json);
+  for (auto it = assets.cbegin(); it != assets.cend(); ++it)
+    put(z.get(), assetPath(it.key()), it->bytes);
+  require(zip_close(z.get()) == 0, "Cannot finish archive");
+  z.release();
+  QFile src(file);
+  QSaveFile out(path);
+  require(src.open(QIODevice::ReadOnly) && out.open(QIODevice::WriteOnly),
+          "Cannot open destination");
+  while (!src.atEnd()) {
+    auto buf = src.read(1024 * 1024);
+    require(!buf.isEmpty() && out.write(buf) == buf.size(), "Save failed");
+  }
+  require(out.commit(), "Cannot replace project");
+}
+Book Book::open(QString path) {
+  Zip z(zip_open(path.toUtf8(), ZIP_RDONLY | ZIP_CHECKCONS, nullptr),
+        zip_discard);
+  require(bool(z), "Invalid archive");
+  auto n = zip_get_num_entries(z.get(), 0);
+  require(n > 0 && n <= 10001, "Invalid entry count");
+  QSet<QString> names;
+  quint64 total = 0;
+  for (int i = 0; i < n; i++) {
+    zip_stat_t st;
+    require(zip_stat_index(z.get(), i, 0, &st) == 0 &&
+                st.size <= 128 * 1024 * 1024 && st.encryption_method == 0,
+            "Invalid entry");
+    QString name = QString::fromUtf8(st.name);
+    total += st.size;
+    require(!names.contains(name) && total <= limit &&
+                (name == "manifest.json" ||
+                 QRegularExpression("^assets/original/[0-9a-f]{64}$")
+                     .match(name)
+                     .hasMatch()),
+            "Unexpected archive contents");
+    names.insert(name);
+  }
+  auto get = [&](QString name) {
+    zip_stat_t st;
+    require(names.remove(name) &&
+                zip_stat(z.get(), name.toUtf8(), 0, &st) == 0 &&
+                (name != "manifest.json" || st.size <= 16 * 1024 * 1024),
+            "Missing or oversized entry");
+    QByteArray bytes(st.size, Qt::Uninitialized);
+    auto f = zip_fopen(z.get(), name.toUtf8(), 0);
+    require(f, "Cannot read archive");
+    auto count = zip_fread(f, bytes.data(), bytes.size());
+    auto status = zip_fclose(f);
+    require(count == bytes.size() && status == 0, "Damaged entry");
+    return bytes;
+  };
+  auto obj = QJsonDocument::fromJson(get("manifest.json")).object();
+  Book b;
+  b.sheets.clear();
+  b.width = obj["widthUm"].toInt();
+  b.height = obj["heightUm"].toInt();
+  require(obj["version"].toInt() == 1 && b.width >= 50000 &&
+              b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
+              obj["library"].isArray(),
+          "Unsupported book");
+  for (auto item : obj["library"].toArray()) {
+    auto a = item.toObject();
+    auto key = a["id"].toString();
+    require(b.add(a["name"].toString(), get(assetPath(key))) == key,
+            "Asset hash mismatch");
+  }
+  QSet<QString> ids;
+  auto id = [&](QJsonObject o) {
+    auto key = o["id"].toString();
+    require(omega::uuid_from_string(key.toStdString()).has_value() &&
+                !ids.contains(key),
+            "Invalid ID");
+    ids.insert(key);
+    return key;
+  };
+  for (auto item : obj["sheets"].toArray()) {
+    auto o = item.toObject();
+    require(o["frames"].isArray() && o["locked"].isBool() &&
+                o["title"].isString(),
+            "Invalid sheet");
+    Spread s{o["title"].toString(), {}, o["locked"].toBool(), id(o)};
+    for (auto value : o["frames"].toArray()) {
+      auto a = value.toObject();
+      auto r = a["rect"].toArray();
+      require(r.size() == 4 && a["pinned"].isBool() && a["caption"].isString(),
+              "Invalid frame");
+      for (auto c : r)
+        require(c.toInt(-1) >= 0 && c.toInt() <= 1200000,
+                "Invalid coordinates");
+      s.frames.append(Frame{
+          a["asset"].toString(),
+          QRect(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt()),
+          a["x"].toDouble(-1), a["y"].toDouble(-1), a["zoom"].toDouble(-1),
+          a["caption"].toString(), a["pinned"].toBool(), id(a)});
+    }
+    b.sheets.append(s);
+  }
+  require(names.empty() && b.sheets.size() >= 3 && b.sheets.size() <= 1002,
+          "Invalid book structure");
+  b.check();
+  return b;
+}
