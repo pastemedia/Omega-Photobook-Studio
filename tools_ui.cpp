@@ -191,7 +191,8 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys) {
         result.frames << f;
         continue;
       }
-      require(!f.pinned && !f.layer.locked, "Unpin photos on this page first.");
+      require(!f.pinned && !s.blocked(f.layer),
+              "Unpin photos on this page first.");
       require(f.rect.x() >= start && f.rect.right() < start + b.width * count,
               "Choose both pages for a crossing photo.");
       original << f;
@@ -276,7 +277,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
                   "#cadbd3;border-radius:6px;margin-top:12px;padding-top:12px;"
                   "color:#205345;font-weight:bold;} "
                   "QGroupBox::title{subcontrol-origin:margin;left:10px;} "
-                  "QPlainTextEdit,QSpinBox,QDoubleSpinBox,QComboBox{color:#"
+                  "QTextEdit,QSpinBox,QDoubleSpinBox,QComboBox{color:#"
                   "173f36;background:white;border:1px solid "
                   "#cddbd6;border-radius:4px;padding:4px;} "
                   "QLabel,QCheckBox{color:#244b41;padding:2px;} "
@@ -301,7 +302,20 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
   } else
     e.fade = s.titleFade;
   QComboBox type, mode;
-  QPlainTextEdit text;
+  QTextEdit text;
+  text.setAcceptRichText(false);
+  auto formats = [&] {
+    QList<QTextLayout::FormatRange> runs;
+    for (auto block = text.document()->begin(); block.isValid();
+         block = block.next())
+      for (auto it = block.begin(); !it.atEnd(); ++it) {
+        auto frag = it.fragment();
+        auto fmt = frag.charFormat();
+        if (fmt.propertyCount())
+          runs.append({frag.position(), frag.length(), fmt});
+      }
+    return runs;
+  };
   QSpinBox points;
   QPushButton color;
   type.addItems({"Heading", "Subheading", "Paragraph", "Rectangle", "Ellipse",
@@ -310,13 +324,86 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
   if (object) {
     form.addRow("Element", &type);
     text.setPlainText(e.text);
-    text.setPlaceholderText("Enter text…");
+    for (auto &r : e.runs) {
+      QTextCursor cur(text.document());
+      cur.setPosition(r.start);
+      cur.setPosition(r.start + r.length, QTextCursor::KeepAnchor);
+      cur.setCharFormat(r.format);
+    }
+    text.document()->clearUndoRedoStacks();
+    auto bar = new QWidget;
+    auto tools = new QHBoxLayout(bar);
+    tools->setContentsMargins(0, 0, 0, 0);
+    tools->setSpacing(3);
+    for (QString label : {"B", "I", "U", "Color", "Size", "Clear"}) {
+      auto btn = new QPushButton(label);
+      btn->setFocusPolicy(Qt::NoFocus);
+      btn->setStyleSheet(
+          "QPushButton{padding:5px 8px;background:#e0ede7;color:#184638;} "
+          "QPushButton:hover{background:#b8dace;}");
+      auto font = btn->font();
+      font.setBold(label == "B");
+      font.setItalic(label == "I");
+      font.setUnderline(label == "U");
+      btn->setFont(font);
+      if (label.size() == 1)
+        btn->setShortcut(QKeySequence("Ctrl+" + label));
+      btn->setToolTip(label == "Clear"
+                          ? "Restore box style"
+                          : "Select text or place the cursor to format typing");
+      tools->addWidget(btn);
+      QObject::connect(btn, &QPushButton::clicked, &d, [&, label] {
+        QTextCharFormat f;
+        auto old = text.currentCharFormat();
+        if (label == "B")
+          f.setFontWeight((old.hasProperty(QTextFormat::FontWeight)
+                               ? old.fontWeight()
+                               : e.font.weight) >= 600
+                              ? 400
+                              : 700);
+        else if (label == "I")
+          f.setFontItalic(!(old.hasProperty(QTextFormat::FontItalic)
+                                ? old.fontItalic()
+                                : e.font.italic));
+        else if (label == "U")
+          f.setFontUnderline(!(old.hasProperty(QTextFormat::TextUnderlineStyle)
+                                   ? old.fontUnderline()
+                                   : e.font.underline));
+        else if (label == "Color") {
+          auto c = QColorDialog::getColor(
+              old.hasProperty(QTextFormat::ForegroundBrush)
+                  ? old.foreground().color()
+                  : e.color,
+              &d);
+          if (!c.isValid())
+            return;
+          f.setForeground(c);
+        } else if (label == "Size") {
+          bool ok;
+          int pt = QInputDialog::getInt(
+              &d, "Inline size", "Points",
+              old.fontPointSize() ? int(old.fontPointSize()) : points.value(),
+              1, 500, 1, &ok);
+          if (!ok)
+            return;
+          f.setFontPointSize(pt);
+        }
+        if (label == "Clear")
+          text.setCurrentCharFormat({});
+        else
+          text.mergeCurrentCharFormat(f);
+        text.setFocus();
+      });
+    }
+    form.addRow(bar);
+    text.setPlaceholderText("Select words to style, or type here…");
     text.setMaximumHeight(110);
     form.addRow(&text);
     points.setRange(1, 500);
     points.setValue(e.points);
     form.addRow("Type / stroke (pt)", &points);
-    auto update = [&] {
+    auto update = [&, bar] {
+      bar->setVisible(type.currentIndex() < 3);
       text.setVisible(type.currentIndex() < 3);
       points.setEnabled(type.currentIndex() < 3 || type.currentIndex() == 7);
     };
@@ -406,6 +493,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
                 italic.isChecked(),
                 underline.isChecked()};
       Element copy = e;
+      copy.runs = formats();
       copy.text = text.toPlainText();
       copy.points = points.value();
       copy.rect = {0, 0, qMax(1, qRound(fields[2]->value() * factor(b.unit))),
@@ -431,7 +519,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
       QObject::connect(n, &QDoubleSpinBox::valueChanged, &d, update);
     for (auto check : {&italic, &underline})
       QObject::connect(check, &QCheckBox::toggled, &d, update);
-    QObject::connect(&text, &QPlainTextEdit::textChanged, &d, update);
+    QObject::connect(&text, &QTextEdit::textChanged, &d, update);
     QObject::connect(&family, &QFontComboBox::currentFontChanged, &d, update);
     QObject::connect(&color, &QPushButton::clicked, &d, update);
     update();
@@ -471,6 +559,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
       e.layer.angle = angle.value();
       e.type = type.currentIndex();
       e.points = points.value();
+      e.runs = formats();
       e.text = text.toPlainText();
       if (e.type < 3 && e.text.trimmed().isEmpty()) {
         QMessageBox::warning(&d, "Empty text", "Enter text first.");

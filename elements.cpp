@@ -43,16 +43,32 @@ QList<QRect> pageGrid(int width, int height, int count, int style) {
   return boxes;
 }
 
-QList<int> Spread::stack() const {
+QList<int> Spread::stack(bool includeFolders) const {
   QList<int> keys;
   for (int i = 1; i <= frames.size(); i++)
     keys << i;
   keys << 0;
   for (int i = 1; i <= elements.size(); i++)
     keys << -i;
+  keys.append(folders.keys());
   std::stable_sort(keys.begin(), keys.end(),
                    [&](int a, int b) { return layer(a).z < layer(b).z; });
-  return keys;
+  if (folders.empty())
+    return keys;
+  QMap<int, QList<int>> children;
+  for (int k : keys)
+    children[layer(k).parent] << k;
+  QList<int> order;
+  auto visit = [&](auto &&self, int parent) -> void {
+    for (int k : std::as_const(children)[parent]) {
+      if (k >= folderBase)
+        self(self, k);
+      if (k < folderBase || includeFolders)
+        order << k;
+    }
+  };
+  visit(visit, 0);
+  return order;
 }
 QTransform rotation(QRect r, double angle) {
   QTransform t;
@@ -83,6 +99,16 @@ bool drawType(QPainter *p, const Element &e) {
                                            Qt::AlignRight, Qt::AlignJustify}
                           .at(a.align));
   text.setTextOption(option);
+  auto formats = e.runs;
+  for (auto &run : formats) {
+    double pt = run.format.fontPointSize();
+    if (pt > 0) {
+      run.format.clearProperty(QTextFormat::FontPointSize);
+      run.format.setProperty(QTextFormat::FontPixelSize,
+                             qMax(1, qRound(128 * pt / e.points)));
+    }
+  }
+  text.setFormats(formats);
   text.beginLayout();
   double y = 0, total = 0;
   while (true) {

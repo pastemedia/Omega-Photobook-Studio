@@ -1,12 +1,19 @@
-# Omega Photobook Studio · 0.5 precision editing preview
+# Omega Photobook Studio · 0.6 layered editing preview
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.5.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.6.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.5 opens project versions 1–4 and writes schema 4. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.6 opens project versions 1–5 and writes schema 5. Use Save As to keep an original for older versions.
+
+## Layered editing
+
+- **Folders.** Ctrl-click sibling rows and choose Group (Ctrl+Shift+G). Group an existing folder to nest it, up to 16 levels. Double-click folders to collapse or expand. Use Move to for another folder or the top level. Ungroup (Ctrl+Shift+U) keeps the contents. Drag rows within a folder to reorder. Lock and visibility apply to descendants. Delete only removes empty folders.
+- **Move a composition.** Select a folder and drag inside its dashed outline. All members move together, including hidden ones. Unlock pinned or locked members first. Template title slots have fixed positions. Select individual artwork for resizing, rotation and duplication. Wedding auto-design skips grouped spreads.
+- **Inline type.** Double-click a text box. Select words and use bold, italic, underline, color or point size. Clear restores the box style. The preview shows the final combination of inline and whole-box styles. Pasted text inherits local styling.
+- **Navigation.** Use the wheel to zoom around the pointer from 25% to 800% of fit. Hold Space and drag on the canvas, or drag with the middle mouse button. Ctrl++ and Ctrl+- zoom at the center. Fit (Ctrl+0) recenters. Navigation stays local to the editor.
 
 ## Precision editing
 
@@ -84,7 +91,7 @@ omega-photobook-cli export album.ophoto --preset lab-spreads --output delivery
 
 ## Constraints and remaining work
 
-- v4 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. A single local recovery snapshot is attempted every minute when dirty. Run one editor instance at a time.
+- v5 ZIP schema stores a JSON manifest and SHA-256 keyed original bytes. The working set is memory resident. Keep embedded source bytes under 1008 MiB, 128 MiB per image and 62 MP per decoded photo. Keep backups. Use trusted inputs. Save before imports. A single local recovery snapshot is attempted every minute when dirty. Run one editor instance at a time.
 - Automatic event detection, culling, numerical ratings, perspective transforms, linked files, a durable edit journal, a disk catalog and bounded background workers remain pending. Larger libraries and high-resolution exports can block the UI. Qt uses installed fonts and local image plugins.
 - This is a proof workflow. Complete shop profile calibration, revision approval locking and independent standards validation before any production pilot. Validate on Windows and low-memory hardware. Complete distribution notices, dependency audit, SBOM, signed installer and operator acceptance before release.
 

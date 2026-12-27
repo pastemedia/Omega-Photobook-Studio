@@ -143,7 +143,7 @@ void apply(Spread &sheet, const Choice &best, const QList<Frame> &frames,
   }
 }
 bool protectedSheet(const Spread &s) {
-  return s.locked ||
+  return s.locked || !s.folders.isEmpty() ||
          std::any_of(s.frames.cbegin(), s.frames.cend(),
                      [](const Frame &f) { return f.pinned || f.layer.locked; });
 }

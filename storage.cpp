@@ -5,16 +5,38 @@ QJsonObject metadata(const Spread &s) {
   QJsonArray layers, lines, fonts;
   for (int i = -int(s.elements.size()); i <= s.frames.size(); i++) {
     auto &l = s.layer(i);
-    layers.append(QJsonArray{l.name, l.z, l.hidden, l.locked, l.angle});
+    layers.append(
+        QJsonArray{l.name, l.z, l.hidden, l.locked, l.angle, l.parent});
   }
   for (auto &e : s.elements) {
     auto &t = e.font;
+    QJsonArray runs;
+    for (auto &r : e.runs) {
+      auto &f = r.format;
+      runs.append(QJsonArray{r.start, r.length, f.fontWeight(), f.fontItalic(),
+                             f.fontUnderline(), f.fontPointSize(),
+                             f.hasProperty(QTextFormat::ForegroundBrush)
+                                 ? f.foreground().color().name()
+                                 : QString(),
+                             f.hasProperty(QTextFormat::FontWeight),
+                             f.hasProperty(QTextFormat::FontItalic),
+                             f.hasProperty(QTextFormat::TextUnderlineStyle)});
+    }
     fonts.append(QJsonArray{t.family, t.weight, t.align, t.vertical, t.tracking,
-                            t.leading, t.italic, t.underline});
+                            t.leading, t.italic, t.underline, runs});
   }
   for (auto &g : s.lines)
     lines.append(QJsonArray{g.x1(), g.y1(), g.x2(), g.y2()});
-  return {{"layers", layers}, {"guides", lines}, {"type", fonts}};
+  QJsonArray folders;
+  for (auto it = s.folders.cbegin(); it != s.folders.cend(); ++it) {
+    auto &l = it.value();
+    folders.append(
+        QJsonArray{it.key(), l.name, l.z, l.hidden, l.locked, l.parent});
+  }
+  return {{"folders", folders},
+          {"layers", layers},
+          {"guides", lines},
+          {"type", fonts}};
 }
 void restore(Spread &s, QJsonObject o) {
   auto layers = o["layers"].toArray(), lines = o["guides"].toArray(),
@@ -22,20 +44,60 @@ void restore(Spread &s, QJsonObject o) {
   require(layers.size() == s.frames.size() + s.elements.size() + 1 &&
               fonts.size() == s.elements.size() && lines.size() <= 256,
           "Invalid layer metadata");
+  for (auto item : o["folders"].toArray()) {
+    auto a = item.toArray();
+    int id = a.at(0).toInt();
+    require(a.size() == 6 && id >= Spread::folderBase &&
+                !s.folders.contains(id) && a[3].isBool() && a[4].isBool(),
+            "Invalid folder");
+    s.folders[id] = {
+        a[1].toString(), a[2].toInt(), a[3].toBool(), a[4].toBool(), 0,
+        a[5].toInt(-1)};
+  }
   int i = -int(s.elements.size());
   for (auto item : layers) {
     auto a = item.toArray();
-    require(a.size() == 5 && a[2].isBool() && a[3].isBool() &&
-                qAbs(a[4].toDouble(999)) <= 360,
+    require((a.size() == 5 || a.size() == 6) && a[2].isBool() &&
+                a[3].isBool() && qAbs(a[4].toDouble(999)) <= 360,
             "Invalid layer");
-    s.layer(i++) = {a[0].toString(), a[1].toInt(), a[2].toBool(), a[3].toBool(),
-                    a[4].toDouble()};
+    s.layer(i++) = {a[0].toString(), a[1].toInt(),
+                    a[2].toBool(),   a[3].toBool(),
+                    a[4].toDouble(), a.size() == 6 ? a[5].toInt(-1) : 0};
   }
   i = 0;
   for (auto item : fonts) {
     auto a = item.toArray();
-    require(a.size() == 8, "Invalid type");
-    auto &t = s.elements[i++].font;
+    require(a.size() == 8 || a.size() == 9, "Invalid type");
+    auto &e = s.elements[i++];
+    int end = 0;
+    if (a.size() == 9)
+      for (auto v : a[8].toArray()) {
+        auto r = v.toArray();
+        require(r.size() == 10, "Invalid inline format");
+        int start = r[0].toInt(-1), len = r[1].toInt(), weight = r[2].toInt();
+        double pt = r[5].toDouble(-1);
+        require(start >= end && len > 0 && len <= e.text.size() - start &&
+                    weight >= 1 && weight <= 1000 &&
+                    (pt == 0 || (pt >= 1 && pt <= 500)),
+                "Invalid inline format");
+        end = start + len;
+        QTextCharFormat f;
+        if (r[7].toBool())
+          f.setFontWeight(weight);
+        if (r[8].toBool())
+          f.setFontItalic(r[3].toBool());
+        if (r[9].toBool())
+          f.setFontUnderline(r[4].toBool());
+        if (pt)
+          f.setFontPointSize(pt);
+        if (!r[6].toString().isEmpty()) {
+          QColor c(r[6].toString());
+          require(c.isValid(), "Invalid inline color");
+          f.setForeground(c);
+        }
+        e.runs.append({start, len, f});
+      }
+    auto &t = e.font;
     t = {a[0].toString(), a[1].toInt(), a[2].toInt(),  a[3].toInt(),
          a[4].toInt(),    a[5].toInt(), a[6].toBool(), a[7].toBool()};
     require(t.weight >= 0 && t.weight <= 900 && t.align >= 0 && t.align <= 3 &&
@@ -126,7 +188,7 @@ void Book::save(QString path) const {
                                {"event", a.event}});
   }
   auto json =
-      QJsonDocument(QJsonObject{{"version", 4},
+      QJsonDocument(QJsonObject{{"version", 5},
                                 {"view", QJsonArray{unit, spacing, margin, grid,
                                                     guides, snap}},
                                 {"widthUm", width},
@@ -200,7 +262,7 @@ Book Book::open(QString path) {
   b.width = obj["widthUm"].toInt();
   b.height = obj["heightUm"].toInt();
   int version = obj["version"].toInt();
-  require((version >= 1 && version <= 4) && b.width >= 50000 &&
+  require((version >= 1 && version <= 5) && b.width >= 50000 &&
               b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
               obj["library"].isArray(),
           "Unsupported book");
@@ -285,7 +347,7 @@ Book Book::open(QString path) {
       if (version >= 3)
         s.frames.last().fade = fade(a["fade"]);
     }
-    if (version == 4)
+    if (version >= 4)
       restore(s, o["editing"].toObject());
     b.sheets.append(s);
   }

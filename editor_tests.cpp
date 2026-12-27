@@ -108,6 +108,26 @@ int main(int argc, char **argv) {
     canvas.resize(900, 560);
     canvas.show();
     app.processEvents();
+    QPointF anchor(300, 200);
+    auto world = canvas.view.inverted().map(anchor);
+    canvas.zoomTo(2, anchor);
+    app.processEvents();
+    require(QLineF(canvas.view.map(world), anchor).length() < .01,
+            "Zoom anchor moved");
+    QMouseEvent startPan(QEvent::MouseButtonPress, anchor, anchor,
+                         Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    canvas.mousePressEvent(&startPan);
+    QMouseEvent pan(QEvent::MouseMove, anchor + QPointF(20, 40), anchor,
+                    Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+    canvas.mouseMoveEvent(&pan);
+    canvas.mouseReleaseEvent(&pan);
+    app.processEvents();
+    require(QLineF(canvas.view.map(world), anchor + QPointF(20, 40)).length() <
+                .01,
+            "Canvas pan");
+    canvas.fit();
+    app.processEvents();
+    require(canvas.pan.isNull() && canvas.zoom == 1, "Fit");
     canvas.select(-1);
     auto drag = [&](QPointF a, QPointF b,
                     Qt::KeyboardModifiers mods = Qt::NoModifier) {
@@ -143,6 +163,20 @@ int main(int argc, char **argv) {
     QTimer::singleShot(180, [] {
       auto d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
       if (d) {
+        auto editor = d->findChild<QTextEdit *>();
+        if (editor) {
+          auto c = editor->textCursor();
+          c.setPosition(5);
+          c.setPosition(10, QTextCursor::KeepAnchor);
+          editor->setTextCursor(c);
+          for (auto button : d->findChildren<QPushButton *>())
+            if (button->text() == "I")
+              button->click();
+          QTextCharFormat fmt;
+          fmt.setForeground(QColor("#b23855"));
+          fmt.setFontPointSize(46);
+          editor->mergeCurrentCharFormat(fmt);
+        }
         d->grab().save("typography.png");
         d->accept();
       }
@@ -156,7 +190,33 @@ int main(int argc, char **argv) {
                 restored.layer(-1).name == "Accent" &&
                 restored.layer(-1).angle == sheet.layer(-1).angle,
             "Layer metadata lost");
+    auto runs = restored.elements[2].runs;
+    require(!runs.empty() && runs.last().start == 5 &&
+                runs.last().length == 5 &&
+                runs.last().format.fontPointSize() == 46 &&
+                runs.last().format.foreground().color() == QColor("#b23855") &&
+                runs.last().format.hasProperty(QTextFormat::FontItalic) &&
+                !runs.last().format.fontItalic(),
+            "Inline style lost");
     again.proof("layers.pdf", true);
+    int root = Spread::folderBase;
+    restored.folders[root] = {"Title card", 10};
+    restored.folders[root + 1] = {"Letters", 3, true, true, 0, root};
+    restored.layer(-3).parent = root + 1;
+    again.save("nested.ophoto");
+    auto nested = Book::open("nested.ophoto").sheets.at(1);
+    require(nested.stack().last() == -3 && nested.fixed(-3) &&
+                nested.hidden(nested.layer(-3)) &&
+                nested.ancestors(nested.layer(-3)).size() == 2,
+            "Nested folders");
+    restored.layer(root).parent = root + 1;
+    bool rejected = false;
+    try {
+      again.check();
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    require(rejected, "Folder cycle accepted");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();

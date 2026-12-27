@@ -106,14 +106,20 @@ class Studio : public QMainWindow {
                            QString::fromUtf8(e.what()));
     }
   }
+  QMap<QString, QSet<int>> collapsed;
   QListWidget *layers = new QListWidget;
   int rowKey(int n) { return layers->item(n)->data(Qt::UserRole).toInt(); }
   void focusLayer(int k) {
     canvas->select(k);
+    bool reveal = false;
+    for (int id : sheet().ancestors(sheet().layer(k)))
+      reveal |= collapsed[sheet().id].remove(id);
+    if (reveal)
+      rebuildLayers();
     QSignalBlocker guard(layers);
     for (int n = 0; n < layers->count(); n++)
       if (rowKey(n) == k) {
-        layers->setCurrentRow(n);
+        layers->setCurrentRow(n, QItemSelectionModel::ClearAndSelect);
         break;
       }
   }
@@ -121,11 +127,15 @@ class Studio : public QMainWindow {
     QSignalBlocker guard(layers);
     layers->clear();
     const auto &s = sheet();
-    auto order = s.stack();
+    auto order = s.stack(true);
     for (auto it = order.crbegin(); it != order.crend(); ++it) {
       int k = *it;
       auto &l = s.layer(k);
+      auto path = s.ancestors(l);
+      bool folder = k >= Spread::folderBase;
       QString name = l.name;
+      if (folder && name.isEmpty())
+        name = "Folder";
       if (name.isEmpty()) {
         if (k > 0)
           name = b.assets.constFind(s.frames[k - 1].asset)->name;
@@ -141,13 +151,30 @@ class Studio : public QMainWindow {
       }
       auto item = new QListWidgetItem(layers);
       item->setData(Qt::UserRole, k);
-      item->setText((s.fixed(k) ? QString("◆  ") : QString()) +
-                    name.simplified().left(32));
+      for (int id : path)
+        if (collapsed[s.id].contains(id))
+          item->setHidden(true);
+      item->setText(
+          QString(path.size() * 3, ' ') +
+          (folder ? (collapsed[s.id].contains(k) ? "▸  " : "▾  ") : "") +
+          (s.fixed(k) ? QString("◆  ") : QString()) +
+          name.simplified().left(32));
       item->setToolTip(name + (s.fixed(k) ? " • Locked" : "") +
-                       (l.hidden ? " • Hidden" : ""));
+                       (s.hidden(l) ? " • Hidden" : ""));
       item->setCheckState(l.hidden ? Qt::Unchecked : Qt::Checked);
-      if (l.hidden)
+      if (s.hidden(l))
         item->setForeground(QColor("#899b96"));
+      if (folder) {
+        item->setIcon(style()->standardIcon(collapsed[s.id].contains(k)
+                                                ? QStyle::SP_DirClosedIcon
+                                                : QStyle::SP_DirOpenIcon));
+        auto f = item->font();
+        f.setBold(true);
+        item->setFont(f);
+        item->setBackground(QColor("#daeae3"));
+        item->setFlags(item->flags() & ~Qt::ItemIsDropEnabled);
+        continue;
+      }
       QPixmap pm(72, 52);
       pm.fill(QColor("#e1eae6"));
       QPainter p(&pm);
@@ -181,12 +208,44 @@ class Studio : public QMainWindow {
       if (!ok)
         return;
     }
+    bool folder = k >= Spread::folderBase;
+    int target = 0;
+    if (cmd == "Move to") {
+      QStringList choices{"Top level"};
+      QList<int> ids{0};
+      for (int id : sheet().stack(true)) {
+        if (id < Spread::folderBase || id == k || sheet().fixed(id))
+          continue;
+        auto path = sheet().ancestors(sheet().layer(id));
+        if (path.contains(k))
+          continue;
+        QStringList parts;
+        for (int p : path)
+          parts.prepend(sheet().layer(p).name);
+        parts << sheet().layer(id).name;
+        choices << parts.join(" / ") +
+                       QString("  · %1").arg(id - Spread::folderBase + 1);
+        ids << id;
+      }
+      bool ok;
+      auto choice =
+          QInputDialog::getItem(this, "Move selected layers",
+                                "Destination folder", choices, 0, false, &ok);
+      if (!ok)
+        return;
+      target = ids.at(choices.indexOf(choice));
+    }
+    QSet<int> selectedKeys;
+    for (auto item : layers->selectedItems())
+      selectedKeys.insert(item->data(Qt::UserRole).toInt());
     int next = k;
     edit([&] {
       auto &s = sheet();
       auto &l = s.layer(k);
+      for (int id : s.ancestors(l))
+        require(!s.fixed(id), "Unlock the parent folder first.");
       if (cmd == "Lock") {
-        if (k > 0 && s.frames[k - 1].pinned) {
+        if (!folder && k > 0 && s.frames[k - 1].pinned) {
           s.frames[k - 1].pinned = false;
           l.locked = false;
         } else
@@ -202,6 +261,79 @@ class Studio : public QMainWindow {
         l.name = name.trimmed();
         return;
       }
+      int parent = l.parent;
+      auto order = s.stack(true);
+      QList<int> stack, chosen;
+      for (int id : order) {
+        if (s.layer(id).parent == parent)
+          stack << id;
+        if (cmd == "Group" || cmd == "Move to") {
+          // Collect in paint order, independent of the direction of selection.
+          if (selectedKeys.contains(id)) {
+            require(!s.fixed(id), "Unlock selected layers first.");
+            require(s.layer(id).parent == parent,
+                    "Select layers in one folder at a time.");
+            chosen << id;
+          }
+        }
+      }
+      int pos = stack.indexOf(k);
+      if (cmd == "Group" || cmd == "Move to") {
+        require(!chosen.empty(), "Select layers first.");
+        if (cmd == "Group") {
+          target = Spread::folderBase;
+          while (s.folders.contains(target))
+            ++target;
+          next = target;
+          collapsed[s.id].remove(target);
+          stack.insert(stack.indexOf(chosen.last()) + 1, target);
+          s.folders[target] = {
+              QString("Group %1").arg(target - Spread::folderBase + 1),
+              0,
+              false,
+              false,
+              0,
+              parent};
+        } else {
+          require(!chosen.contains(target) || target == 0,
+                  "Cannot move a folder into itself.");
+          if (target)
+            for (int id : s.ancestors(s.layer(target)))
+              require(!chosen.contains(id),
+                      "Cannot move a folder inside itself.");
+        }
+        for (int id : chosen) {
+          s.layer(id).parent = target;
+          stack.removeAll(id);
+        }
+        if (cmd == "Move to") {
+          stack.clear();
+          for (int id : order)
+            if (s.layer(id).parent == target && !chosen.contains(id))
+              stack << id;
+          stack.append(chosen);
+        }
+        for (int i = 0; i < stack.size(); ++i)
+          s.layer(stack[i]).z = i;
+        return;
+      }
+      if (cmd == "Ungroup" || (folder && cmd == "Delete")) {
+        require(folder, "Select a folder to ungroup.");
+        stack.removeAt(pos);
+        for (int id : order)
+          if (s.layer(id).parent == k) {
+            require(cmd != "Delete", "Ungroup this folder before deleting it.");
+            s.layer(id).parent = parent;
+            stack.insert(pos++, id);
+            next = id;
+          }
+        s.folders.remove(k);
+        if (next == k)
+          next = parent;
+        for (int i = 0; i < stack.size(); ++i)
+          s.layer(stack[i]).z = i;
+        return;
+      }
       if (cmd == "Delete") {
         if (k > 0)
           s.frames.removeAt(k - 1);
@@ -215,9 +347,9 @@ class Studio : public QMainWindow {
         }
         return;
       }
-      auto stack = s.stack();
-      int pos = stack.indexOf(k);
+
       if (cmd == "Copy") {
+        require(!folder, "Duplicate individual artwork inside the folder.");
         require(k != 0, "Use Text to create additional title layers.");
         if (k > 0) {
           auto f = s.frames[k - 1];
@@ -232,7 +364,8 @@ class Studio : public QMainWindow {
       } else if (cmd == "Drop") {
         stack.clear();
         for (int i = layers->count() - 1; i >= 0; i--)
-          stack << rowKey(i);
+          if (s.layer(rowKey(i)).parent == parent)
+            stack << rowKey(i);
       } else if (cmd == "Front" || cmd == "Back")
         stack.move(pos, cmd == "Front" ? int(stack.size() - 1) : 0);
       else
@@ -254,7 +387,9 @@ class Studio : public QMainWindow {
     layers->setIconSize({32, 24});
     layers->setDragDropMode(QAbstractItemView::InternalMove);
     layers->setDefaultDropAction(Qt::MoveAction);
-    layers->setSelectionMode(QAbstractItemView::SingleSelection);
+    layers->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    layers->setToolTip("Ctrl-click to select layers • Double-click a folder to "
+                       "fold or expand");
     layers->setMinimumHeight(132);
     layers->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     panel->addWidget(layers, 3);
@@ -262,7 +397,8 @@ class Studio : public QMainWindow {
     buttons->setSpacing(4);
     panel->addLayout(buttons);
     int j = 0;
-    for (QString name : {"Up", "Down", "Lock", "Copy", "Rename", "Delete"}) {
+    for (QString name : {"Up", "Down", "Lock", "Copy", "Rename", "Delete",
+                         "Group", "Ungroup", "Move to"}) {
       auto btn = new QPushButton(name == "Lock"   ? "Lock / free"
                                  : name == "Copy" ? "Duplicate"
                                                   : name);
@@ -282,6 +418,8 @@ class Studio : public QMainWindow {
               layers->setCurrentItem(item);
               QMenu m;
               auto prop = m.addAction("Properties…");
+              prop->setEnabled(item->data(Qt::UserRole).toInt() <
+                               Spread::folderBase);
               m.addSeparator();
               QMap<QAction *, QString> commands;
               for (QString name : {"Visible", "Lock", "Rename", "Copy", "Front",
@@ -302,7 +440,18 @@ class Studio : public QMainWindow {
         canvas->select(rowKey(n));
     });
     connect(layers, &QListWidget::itemDoubleClicked, this,
-            [this] { canvas->inspect(); });
+            [this](QListWidgetItem *item) {
+              int k = item->data(Qt::UserRole).toInt();
+              if (k < Spread::folderBase) {
+                canvas->inspect();
+                return;
+              }
+              auto &folded = collapsed[sheet().id];
+              if (!folded.remove(k))
+                folded.insert(k);
+              rebuildLayers();
+              focusLayer(k);
+            });
     connect(
         layers, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
           int k = item->data(Qt::UserRole).toInt();
@@ -320,15 +469,19 @@ class Studio : public QMainWindow {
         });
     connect(layers->model(), &QAbstractItemModel::rowsMoved, this, [this] {
       QTimer::singleShot(0, this, [this] {
+        if (layers->currentRow() < 0)
+          return;
+        int k = rowKey(layers->currentRow());
         run([&] { layerAction("Drop"); });
         rebuildLayers();
-        focusLayer(canvas->key());
+        focusLayer(k);
       });
     });
   }
   void refresh() {
     canvas->cancel();
     canvas->sheet = qBound(0, canvas->sheet, int(b.sheets.size() - 1));
+    canvas->folder = 0;
     canvas->selected = -1;
     canvas->element = -1;
     canvas->ghost = {};
@@ -410,14 +563,15 @@ class Studio : public QMainWindow {
     edit([&] {
       auto &fs = sheet().frames;
       if (canvas->selected >= 0) {
-        require(!frame().layer.locked && !frame().pinned,
+        require(!sheet().blocked(frame().layer) && !frame().pinned,
                 "Unpin this frame first");
         frame().asset = key;
         frame().zoom = 1;
         frame().x = frame().y = .5;
       } else {
         for (auto &f : fs)
-          require(!f.layer.locked && !f.pinned, "Unpin before reflow");
+          require(!sheet().blocked(f.layer) && !f.pinned,
+                  "Unpin before reflow");
         if (sheet().theme) {
           fs.append(Frame{key});
           sheet() = b.alternatives(canvas->sheet, WeddingOptions{sheet().theme})
@@ -470,6 +624,7 @@ class Studio : public QMainWindow {
     b = next;
     file = path;
     canvas->sheet = 1;
+    canvas->fit();
     dirty = false;
     past.clear();
     future.clear();
@@ -506,7 +661,7 @@ class Studio : public QMainWindow {
   }
   void crop() {
     auto &f = frame();
-    require(!f.layer.locked && !f.pinned, "Unpin this frame first");
+    require(!sheet().blocked(f.layer) && !f.pinned, "Unpin this frame first");
     QDialog d(this);
     d.setWindowTitle("Crop and caption");
     QFormLayout form(&d);
@@ -551,6 +706,28 @@ public:
     require(sheet().layer(canvas->key()).hidden, "Layer visibility");
     layerAction("Delete");
     require(sheet().elements.size() == n, "Layer delete");
+
+    focusLayer(-1);
+    for (int i = 0; i < layers->count(); ++i)
+      if (rowKey(i) == -2)
+        layers->item(i)->setSelected(true);
+    layerAction("Group");
+    require(sheet().layer(-1).parent &&
+                sheet().layer(-1).parent == sheet().layer(-2).parent,
+            "Selection grouping");
+    layerAction("Group");
+    layerAction("Lock");
+    require(sheet().fixed(-1), "Nested lock");
+    layerAction("Lock");
+    layerAction("Visible");
+    require(sheet().hidden(sheet().layer(-2)), "Nested visibility");
+    layerAction("Visible");
+    layerAction("Ungroup");
+    require(sheet().ancestors(sheet().layer(-1)).size() == 1, "Ungroup");
+    auto before = sheet().bounds(-1);
+    canvas->moveGroup(canvas->folder, {100, 200});
+    require(sheet().bounds(-1) == before.translated(100, 200),
+            "Folder translation");
     dirty = false;
     focusLayer(-1);
   }
@@ -642,7 +819,51 @@ public:
     photos->setDragDropMode(QAbstractItemView::DragOnly);
     photos->setDefaultDropAction(Qt::CopyAction);
     split->addWidget(left);
-    split->addWidget(canvas);
+    auto viewport = new QWidget;
+    auto stage = new QVBoxLayout(viewport);
+    stage->setContentsMargins(0, 0, 0, 0);
+    stage->setSpacing(0);
+    stage->addWidget(canvas, 1);
+    auto nav = new QHBoxLayout;
+    nav->setSpacing(5);
+    nav->setContentsMargins(10, 4, 10, 4);
+    stage->addLayout(nav);
+    auto help = new QLabel("Wheel to zoom   •   Space + drag to pan");
+    help->setStyleSheet("color:#47665e");
+    help->setMinimumWidth(0);
+    help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    nav->addWidget(help, 1);
+    auto level = new QLabel("100%");
+    level->setAlignment(Qt::AlignCenter);
+    level->setFixedWidth(52);
+    canvas->zoomChanged = [level](int percent) {
+      level->setText(QString::number(percent) + "%");
+    };
+    for (QString label : {"−", "+", "Fit"}) {
+      auto btn = new QPushButton(label);
+      btn->setMinimumWidth(36);
+      btn->setFocusPolicy(Qt::NoFocus);
+      auto shortcut = label == "Fit" ? "Ctrl+0"
+                      : label == "+" ? "Ctrl++"
+                                     : "Ctrl+-";
+      btn->setShortcut(QKeySequence(shortcut));
+      btn->setToolTip(QString(label == "Fit" ? "Fit spread"
+                              : label == "+" ? "Zoom in"
+                                             : "Zoom out") +
+                      "  " + shortcut);
+      nav->addWidget(btn);
+      if (label == "−")
+        nav->addWidget(level);
+      connect(btn, &QPushButton::clicked, this, [this, label] {
+        if (label == "Fit")
+          canvas->fit();
+        else
+          canvas->zoomTo(canvas->zoom * (label == "+" ? 1.25 : .8),
+                         canvas->centerPoint());
+        canvas->setFocus();
+      });
+    }
+    split->addWidget(viewport);
     auto right = new QWidget;
     auto filmstrip = new QVBoxLayout(right);
     filmstrip->addWidget(new QLabel("<b>ALBUM PAGES</b>"));
@@ -657,8 +878,10 @@ public:
     connect(pages, &QListWidget::currentRowChanged, this, [&](int i) {
       if (i >= 0) {
         canvas->sheet = i;
+        canvas->fit();
         canvas->cancel();
         rebuildLayers();
+        canvas->folder = 0;
         canvas->selected = -1;
         canvas->element = -1;
         canvas->ghost = {};
@@ -818,7 +1041,7 @@ public:
         editMenu, "Title",
         [&] {
           bool ok;
-          require(!sheet().heading.locked, "Unlock the title layer first.");
+          require(!sheet().fixed(0), "Unlock the title layer first.");
           auto text =
               QInputDialog::getText(this, "Sheet title", "Text",
                                     QLineEdit::Normal, sheet().title, &ok);
@@ -834,7 +1057,7 @@ public:
           all ? "Face-aware crop • album…" : "Face-aware crop • selection",
           [this, all] {
             if (!all)
-              require(!sheet().locked && !frame().layer.locked &&
+              require(!sheet().locked && !sheet().blocked(frame().layer) &&
                           !frame().pinned,
                       "Unlock the sheet and unpin the frame first.");
             Book proposed = b;
@@ -854,7 +1077,7 @@ public:
                 continue;
               for (int j = 0; j < s.frames.size(); j++) {
                 auto &f = s.frames[j];
-                if (f.layer.locked || f.pinned ||
+                if (s.blocked(f.layer) || f.pinned ||
                     (!all && j != canvas->selected))
                   continue;
                 if (all && (f.x != .5 || f.y != .5 || f.zoom != 1))
@@ -940,7 +1163,7 @@ public:
           });
     action(editMenu, "Pin / unpin frame", [&] {
       edit([&] {
-        require(!frame().layer.locked, "Unlock this layer first.");
+        require(!sheet().blocked(frame().layer), "Unlock this layer first.");
         frame().pinned = !frame().pinned;
       });
     });
@@ -953,7 +1176,8 @@ public:
               sheet().elements.removeAt(canvas->element);
               return;
             }
-            require(!frame().layer.locked && !frame().pinned, "Unpin first");
+            require(!sheet().blocked(frame().layer) && !frame().pinned,
+                    "Unpin first");
             sheet().frames.removeAt(canvas->selected);
             sheet().layout.clear();
           });
@@ -1037,6 +1261,8 @@ public:
         },
         "Ctrl+L");
     auto inspect = [this](int insert) {
+      require(insert >= 0 || !canvas->folder,
+              "Choose an individual layer to edit its properties.");
       Book next = b;
       if (properties(this, next, canvas->sheet, canvas->selected,
                      canvas->element, insert)) {
@@ -1044,7 +1270,7 @@ public:
                             : canvas->key();
         if (insert >= 0) {
           auto &s = next.sheets[canvas->sheet];
-          auto order = s.stack();
+          auto order = s.stack(true);
           order.removeAll(k);
           order << k;
           for (int j = 0; j < order.size(); j++)
@@ -1058,6 +1284,27 @@ public:
     tool("Shapes", "◯", [inspect] { inspect(3); });
     tool("Properties / opacity", "◐", [inspect] { inspect(-1); }, "Ctrl+E");
     canvas->inspect = [this, inspect] { run([&] { inspect(-1); }); };
+    canvas->moveGroup = [this](int folder, QPoint delta) {
+      run([&] {
+        edit([&] {
+          auto &s = sheet();
+          for (int id : s.stack()) {
+            if (!s.ancestors(s.layer(id)).contains(folder))
+              continue;
+            require(
+                id != 0,
+                "Ungroup the fixed template title before moving this folder.");
+            require(!s.fixed(id),
+                    "Unlock all members before moving this folder.");
+            if (id > 0)
+              s.frames[id - 1].rect.translate(delta);
+            else
+              s.elements[-id - 1].rect.translate(delta);
+          }
+        });
+        focusLayer(folder);
+      });
+    };
     canvas->moveItem = [this](QRect r, double angle) {
       run([&] {
         int k = canvas->key();
@@ -1147,6 +1394,14 @@ public:
     });
     action(design, "Clear sheet guides",
            [&] { edit([&] { sheet().lines.clear(); }); });
+    action(
+        design, "Group selected layers", [this] { layerAction("Group"); },
+        "Ctrl+Shift+G");
+    action(
+        design, "Ungroup folder", [this] { layerAction("Ungroup"); },
+        "Ctrl+Shift+U");
+    action(design, "Move selection to folder…",
+           [this] { layerAction("Move to"); });
     action(
         design, "Duplicate selected layer", [this] { layerAction("Copy"); },
         "Ctrl+D");

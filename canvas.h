@@ -11,6 +11,46 @@ public:
   std::function<void(QRect, double)> moveItem;
   std::function<void(int, QLineF)> guideChange;
   QTransform view;
+  double zoom = 1;
+  QPointF pan, lastPan;
+  bool hand = false, panning = false;
+  std::function<void(int)> zoomChanged;
+  QPointF centerPoint() const { return {width() / 2. + 8, height() / 2. + 8}; }
+  void zoomTo(double value, QPointF anchor) {
+    cancel();
+    double next = qBound(.25, value, 8.);
+    auto offset = anchor - centerPoint();
+    pan = offset - (offset - pan) * (next / zoom);
+    zoom = next;
+    if (zoomChanged)
+      zoomChanged(qRound(100 * zoom));
+    update();
+  }
+  void fit() {
+    pan = {};
+    zoomTo(1, centerPoint());
+  }
+  void wheelEvent(QWheelEvent *e) override {
+    double amount = e->angleDelta().y();
+    if (!amount)
+      amount = e->pixelDelta().y();
+    if (amount && !panning)
+      zoomTo(zoom * std::pow(1.2, amount / 120.), e->position());
+    e->accept();
+  }
+  void keyReleaseEvent(QKeyEvent *e) override {
+    if (e->key() == Qt::Key_Space && !e->isAutoRepeat()) {
+      hand = false;
+      if (!panning)
+        unsetCursor();
+    } else
+      QWidget::keyReleaseEvent(e);
+  }
+  void focusOutEvent(QFocusEvent *e) override {
+    hand = panning = false;
+    unsetCursor();
+    QWidget::focusOutEvent(e);
+  }
   int handle = -1, guide = -1;
   bool drawing = false;
   QPointF start;
@@ -25,6 +65,17 @@ public:
                "any angle. Shift snaps rotation to 15°.");
   }
   const Spread &page() const { return book->sheets.at(sheet); }
+  int folder = 0;
+  std::function<void(int, QPoint)> moveGroup;
+  QRect groupBox() const {
+    QRect box;
+    if (folder && page().folders.contains(folder) &&
+        !page().hidden(page().layer(folder)))
+      for (int id : page().stack())
+        if (id && page().ancestors(page().layer(id)).contains(folder))
+          box |= page().bounds(id);
+    return box;
+  }
   int key() const { return element >= 0 ? -element - 1 : selected + 1; }
   void cancel() {
     ghost = {};
@@ -36,7 +87,8 @@ public:
   }
   void select(int k) {
     cancel();
-    selected = k > 0 ? k - 1 : -1;
+    folder = k >= Spread::folderBase ? k : 0;
+    selected = !folder && k > 0 ? k - 1 : -1;
     element = k < 0 ? -k - 1 : -1;
   }
   QRect paper() const { return {0, 0, book->span(sheet), book->height}; }
@@ -64,7 +116,7 @@ public:
   }
   int grip(QPointF pos) const {
     int k = key();
-    if (!k || page().fixed(k) || page().layer(k).hidden)
+    if (!k || page().fixed(k) || page().hidden(page().layer(k)))
       return -1;
     auto pts = grips(page().bounds(k), page().layer(k).angle);
     for (int i = 8; i >= 0; i--)
@@ -85,8 +137,12 @@ public:
     p.fillRect(rect(), QColor("#dce3df"));
     p.setRenderHint(QPainter::Antialiasing);
     int w = paper().width(), h = paper().height();
-    double s = qMin((width() - 88.) / w, (height() - 88.) / h);
-    p.translate((width() - w * s) / 2 + 8, (height() - h * s) / 2 + 8);
+    double s = zoom * qMin((width() - 88.) / w, (height() - 88.) / h);
+    // Leave a reachable edge of the spread after dragging or resizing the
+    // window.
+    double mx = (width() + w * s) / 2 - 64, my = (height() + h * s) / 2 - 64;
+    pan = {qBound(-mx, pan.x(), mx), qBound(-my, pan.y(), my)};
+    p.translate(centerPoint() + pan - QPointF(w * s / 2, h * s / 2));
     p.scale(s, s);
     view = p.transform();
     p.fillRect(paper().translated(0, 4 / s), QColor("#c7d2cc"));
@@ -168,8 +224,16 @@ public:
     }
     p.restore();
     p.drawText(2, 13, units[book->unit]);
+    if (folder) {
+      auto box = ghost.isValid() ? ghost : groupBox();
+      if (box.isValid()) {
+        p.setPen(QPen(QColor("#156458"), 2, Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(view.mapRect(QRectF(box)));
+      }
+    }
     int k = key();
-    if (k && !page().layer(k).hidden) {
+    if (k && !page().hidden(page().layer(k))) {
       auto pts = ghost.isValid()
                      ? grips(ghost, angle)
                      : grips(page().bounds(k), page().layer(k).angle);
@@ -189,7 +253,7 @@ public:
     auto pos = view.inverted().map(pt);
     int chosen = 0;
     for (int k : page().stack())
-      if (k && (!photosOnly || k > 0) && !page().layer(k).hidden) {
+      if (k && (!photosOnly || k > 0) && !page().hidden(page().layer(k))) {
         auto r = page().bounds(k);
         if (QRectF(r).contains(rotation(r, -page().layer(k).angle).map(pos)))
           chosen = k;
@@ -199,6 +263,13 @@ public:
   void mousePressEvent(QMouseEvent *e) override {
     cancel();
     auto pt = e->position();
+    if (e->button() == Qt::MiddleButton ||
+        (hand && e->button() == Qt::LeftButton)) {
+      panning = true;
+      lastPan = pt;
+      setCursor(Qt::ClosedHandCursor);
+      return;
+    }
     start = view.inverted().map(pt);
     if (e->button() == Qt::RightButton) {
       int n = nearLine(start);
@@ -228,6 +299,12 @@ public:
       }
     }
     if (handle < 0) {
+      if (folder && groupBox().contains(start.toPoint()) &&
+          !e->modifiers().testFlag(Qt::AltModifier)) {
+        if (!page().fixed(folder))
+          original = groupBox();
+        return;
+      }
       int k = hit(pt, e->modifiers().testFlag(Qt::AltModifier));
       select(k);
       pick(selected, false);
@@ -243,6 +320,16 @@ public:
       inspect();
   }
   void mouseMoveEvent(QMouseEvent *e) override {
+    if (panning) {
+      pan += e->position() - lastPan;
+      lastPan = e->position();
+      update();
+      return;
+    }
+    if (hand && !e->buttons()) {
+      setCursor(Qt::OpenHandCursor);
+      return;
+    }
     auto screen = e->position(), pos = view.inverted().map(screen);
     if (!(e->buttons() & Qt::LeftButton)) {
       int g = grip(screen);
@@ -335,6 +422,12 @@ public:
     update();
   }
   void mouseReleaseEvent(QMouseEvent *) override {
+    if (panning) {
+      panning = false;
+      setCursor(hand ? Qt::OpenHandCursor : Qt::ArrowCursor);
+      return;
+    }
+    auto delta = ghost.topLeft() - original.topLeft();
     auto r = ghost;
     auto g = line;
     int idx = guide;
@@ -342,10 +435,18 @@ public:
     cancel();
     if (was && g.length() >= 1)
       guideChange(idx, g);
+    else if (folder && r.isValid())
+      moveGroup(folder, delta);
     else if (r.isValid())
       moveItem(r, angle);
   }
   void keyPressEvent(QKeyEvent *e) override {
+    if (e->key() == Qt::Key_Space) {
+      hand = true;
+      if (!panning)
+        setCursor(Qt::OpenHandCursor);
+      return;
+    }
     if (e->key() == Qt::Key_Escape)
       cancel();
     else

@@ -26,6 +26,7 @@ struct Layer {
   int z = 0;
   bool hidden = false, locked = false;
   double angle = 0;
+  int parent = 0;
 };
 struct Typography {
   QString family;
@@ -41,6 +42,7 @@ struct Element {
   Fade fade;
   Layer layer{"", 2};
   Typography font;
+  QList<QTextLayout::FormatRange> runs;
 };
 QList<QRect> pageGrid(int width, int height, int count, int style);
 struct Frame {
@@ -64,13 +66,19 @@ struct Spread {
   Fade titleFade;
   Layer heading{"", 1};
   QList<QLineF> lines;
+  static constexpr int folderBase = 1000000;
+  QMap<int, Layer> folders;
   // Photos use positive keys, overlays negative keys, the title group zero.
   Layer &layer(int k) {
+    if (k >= folderBase)
+      return folders[k];
     return k > 0   ? frames[k - 1].layer
            : k < 0 ? elements[-1 - k].layer
                    : heading;
   }
   const Layer &layer(int k) const {
+    if (k >= folderBase)
+      return folders.constFind(k).value();
     return k > 0   ? frames.at(k - 1).layer
            : k < 0 ? elements.at(-1 - k).layer
                    : heading;
@@ -80,9 +88,31 @@ struct Spread {
            : k < 0 ? elements.at(-1 - k).rect
                    : QRect();
   }
-  QList<int> stack() const;
+  QList<int> stack(bool includeFolders = false) const;
+  QList<int> ancestors(const Layer &l) const {
+    QList<int> path;
+    for (int p = l.parent; p; p = layer(p).parent) {
+      require(folders.contains(p) && path.size() < 16,
+              "Invalid folder or more than 16 nesting levels.");
+      path << p;
+    }
+    return path;
+  }
+  bool inherits(const Layer &l, bool Layer::*flag) const {
+    if (l.*flag)
+      return true;
+    for (int p : ancestors(l))
+      if (layer(p).*flag)
+        return true;
+    return false;
+  }
+  bool hidden(const Layer &l) const { return inherits(l, &Layer::hidden); }
+  bool blocked(const Layer &l) const {
+    return locked || inherits(l, &Layer::locked);
+  }
   bool fixed(int k) const {
-    return locked || layer(k).locked || (k > 0 && frames[k - 1].pinned);
+    return blocked(layer(k)) ||
+           (k > 0 && k < folderBase && frames[k - 1].pinned);
   }
 };
 QTransform rotation(QRect, double);
