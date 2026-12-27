@@ -1,4 +1,5 @@
 #include "designer.h"
+#include "flipbook.h"
 #include "placement.h"
 #include "production.h"
 #include "tools_ui.h"
@@ -607,6 +608,8 @@ class Studio : public QMainWindow, private Document {
     });
   }
   void refresh() {
+    if (canvas->swapping)
+      canvas->setSwap(false);
     canvas->cancel();
     canvas->sheet = qBound(0, canvas->sheet, int(b.sheets.size() - 1));
     canvas->many.clear();
@@ -993,6 +996,8 @@ class Studio : public QMainWindow, private Document {
   }
   void closeEvent(QCloseEvent *e) override {
     e->ignore();
+    if (canvas->cropDraft)
+      canvas->finishCrop(true);
     if (canvas->typing) {
       canvas->finishText(true);
       if (canvas->typing)
@@ -1068,6 +1073,13 @@ class Studio : public QMainWindow, private Document {
     edit([&] { b = next; }, true);
     if (!failed.empty())
       QMessageBox::warning(this, "Skipped images", failed.join("\n"));
+  }
+  void showPreview() {
+    canvas->setSwap(false);
+    Flipbook preview(this, b, canvas->sheet);
+    preview.setWindowState(Qt::WindowFullScreen);
+    preview.exec();
+    canvas->setFocus();
   }
   void crop() {
     auto &f = frame();
@@ -1263,6 +1275,32 @@ public:
                   past.last().order.isEmpty(),
               "Closed source photo paste");
     }
+    if (QFile::exists("photo-edit.ophoto")) {
+      load(Book::open("photo-edit.ophoto"), "photo-edit.ophoto");
+      canvas->swapPhotos(1, 2);
+      require(past.size() == 1 && sheet().frames.first().caption == "Second",
+              "Swap history");
+      canvas->beginCrop(1);
+      canvas->centerZoom(3);
+      canvas->finishCrop(true);
+      require(past.size() == 2 && sheet().frames.first().zoom == 3,
+              "Crop history");
+      bool full = false;
+      QTimer::singleShot(150, this, [&] {
+        if (auto preview =
+                dynamic_cast<Flipbook *>(QApplication::activeModalWidget())) {
+          full = preview->isFullScreen() && preview->index() == 1;
+          preview->go(0, false);
+          preview->reject();
+        }
+      });
+      showPreview();
+      require(full && canvas->sheet == 1 && past.size() == 2,
+              "Return from preview");
+      dirty = false;
+      closeTab(current);
+      switchTo(source + 1);
+    }
     dirty = false;
     closeTab(current);
     switchTo(source);
@@ -1355,6 +1393,11 @@ public:
     row->addWidget(gallery);
     auto saveDesign = new QPushButton("Save as template…");
     row->addWidget(saveDesign);
+    auto previewButton = new QPushButton("▶  Preview   F11");
+    previewButton->setStyleSheet(
+        "QPushButton{background:#1b5347;color:white;border-radius:5px;padding:"
+        "7px 12px} QPushButton:hover{background:#337867}");
+    row->addWidget(previewButton);
     stack->addWidget(strip);
     stack->addWidget(split, 1);
     connect(tabs, &QTabBar::currentChanged, this,
@@ -1428,10 +1471,11 @@ public:
     stage->setContentsMargins(0, 0, 0, 0);
     stage->setSpacing(0);
     stage->addWidget(canvas, 1);
-    auto nav = new QHBoxLayout;
+    auto navigation = new QWidget;
+    auto nav = new QHBoxLayout(navigation);
     nav->setSpacing(5);
     nav->setContentsMargins(10, 4, 10, 4);
-    stage->addLayout(nav);
+    stage->addWidget(navigation);
     auto help =
         new QLabel("Shift-click to add   •   Drag empty space to select");
     help->setStyleSheet("color:#47665e");
@@ -1446,8 +1490,56 @@ public:
                 "Ctrl+E for precise values"
           : k < 0 && sheet().elements[-1 - k].type < 3
               ? "Double-click or F2 to type   •   Ctrl+E for typography"
+          : k > 0 && k < Spread::folderBase
+              ? "Double-click to crop   •   Alt+Shift-drag to swap"
               : "Shift-click to add   •   Drag empty space to select");
     });
+    auto cropBar = new QWidget;
+    auto cropRow = new QHBoxLayout(cropBar);
+    cropRow->setContentsMargins(10, 4, 10, 4);
+    cropBar->setStyleSheet(
+        "QWidget{background:#193e38;color:white} "
+        "QPushButton{background:#315d54;padding:7px 10px;border-radius:4px} "
+        "QPushButton:hover{background:#447669} "
+        "QSlider::groove:horizontal{height:4px;background:#598078} "
+        "QSlider::handle:horizontal{width:12px;margin:-5px "
+        "0;border-radius:6px;background:#e0fff2}");
+    cropRow->addWidget(new QLabel("<b>PHOTO CROP</b>"));
+    auto cropSlider = new QSlider(Qt::Horizontal);
+    cropSlider->setRange(100, 1000);
+    cropSlider->setFocusPolicy(Qt::NoFocus);
+    cropSlider->setAccessibleName("Photo zoom");
+    cropSlider->setPageStep(25);
+    connect(cropSlider, &QSlider::valueChanged, this,
+            [this](int value) { canvas->centerZoom(value / 100.); });
+    cropRow->addWidget(cropSlider, 1);
+    auto cropPercent = new QLabel;
+    cropPercent->setMinimumWidth(60);
+    cropRow->addWidget(cropPercent);
+    for (QString name : {"Reset", "Cancel", "Apply"}) {
+      auto button = new QPushButton(name);
+      button->setFocusPolicy(Qt::NoFocus);
+      if (name == "Apply")
+        button->setStyleSheet(
+            "background:#b6e8d5;color:#13392f;font-weight:bold");
+      connect(button, &QPushButton::clicked, this, [this, name] {
+        if (name == "Reset")
+          canvas->resetCrop();
+        else
+          canvas->finishCrop(name == "Apply");
+      });
+      cropRow->addWidget(button);
+    }
+    stage->addWidget(cropBar);
+    cropBar->hide();
+    auto swapButton = new QPushButton("⇄  Swap photos");
+    swapButton->setFocusPolicy(Qt::NoFocus);
+    swapButton->setCheckable(true);
+    swapButton->setStyleSheet(
+        "QPushButton:checked{background:#225b4d;color:white}");
+    swapButton->setToolTip(
+        "Drag between two frames to exchange photos (Alt+Shift+drag)");
+    nav->addWidget(swapButton);
     auto toggle = [this, nav](QString name, QString key, QString hint,
                               bool *value) {
       auto btn = new QPushButton(name);
@@ -1720,6 +1812,22 @@ public:
             edit([&] { sheet().title = text; });
         },
         "", true);
+    action(album, "Full-screen preview", [this] { showPreview(); }, "F11");
+    connect(previewButton, &QPushButton::clicked, album->actions().last(),
+            &QAction::trigger);
+    action(
+        editMenu, "Swap photos", [this] { canvas->setSwap(!canvas->swapping); },
+        "Ctrl+Shift+X");
+    connect(swapButton, &QPushButton::clicked, editMenu->actions().last(),
+            &QAction::trigger);
+    action(
+        editMenu, "Crop on canvas",
+        [this] {
+          require(canvas->canCrop(canvas->key()),
+                  "Select a visible, unlocked photo first.");
+          canvas->beginCrop(canvas->key());
+        },
+        "Ctrl+Shift+R");
     action(editMenu, "Crop / caption", [&] { crop(); }, "", true);
     action(output, "Binding & CMYK production…", [&] { pressDialog(this, b); });
     for (bool all : {false, true})
@@ -2108,8 +2216,9 @@ public:
                   "Select an unlocked, visible text box first.");
         },
         "F2");
-    canvas->textMode = [this, left, right, bar, tools, help,
-                        strip](bool active) {
+    canvas->textMode = [this, left, right, bar, tools, help, strip,
+                        swapButton](bool active) {
+      swapButton->setEnabled(!active);
       strip->setEnabled(!active);
       left->setEnabled(!active);
       right->setEnabled(!active);
@@ -2124,6 +2233,50 @@ public:
                                  "Ctrl+I italic    •    Ctrl+U underline");
       else
         statusBar()->clearMessage();
+    };
+    canvas->swapMode = [this, swapButton, help](bool active) {
+      swapButton->setChecked(active);
+      if (active) {
+        help->setText("Drag between photos   •   Esc to cancel");
+        statusBar()->showMessage(
+            "Swap photos   •   Drag a photo onto another frame. Crops and "
+            "captions move with the photos.");
+      } else {
+        help->setText("Double-click to crop   •   Shift-click to add");
+        statusBar()->clearMessage();
+      }
+    };
+    canvas->swapPhotos = [this](int from, int to) {
+      run([&] {
+        edit([&] { swapFramePhotos(sheet(), from, to); });
+        canvas->selectIds({to});
+        statusBar()->showMessage("Photos swapped   •   Ctrl+Z to undo", 4500);
+      });
+    };
+    canvas->cropMode = [this, cropBar, navigation](bool active) {
+      canvas->textMode(active);
+      navigation->setVisible(!active);
+      cropBar->setVisible(active);
+      if (active)
+        statusBar()->showMessage(
+            "Crop photo   •   Drag to reposition   •   Wheel to zoom   •   "
+            "Enter to apply   •   Esc to cancel");
+    };
+    canvas->cropLevel = [cropSlider, cropPercent](int percent) {
+      QSignalBlocker block(cropSlider);
+      cropSlider->setValue(percent);
+      cropPercent->setText(QString::number(percent) + "%");
+    };
+    canvas->commitCrop = [this](int id, Frame draft) {
+      run([&] {
+        edit([&] {
+          require(canvas->canCrop(id) && sheet().frames[id - 1].id == draft.id,
+                  "Select an editable photo.");
+          sheet().frames[id - 1] = draft;
+        });
+        canvas->selectIds({id});
+        statusBar()->showMessage("Crop applied   •   Ctrl+Z to undo", 4000);
+      });
     };
     canvas->saveText = [this](int id, const Element &draft) {
       run([&] {

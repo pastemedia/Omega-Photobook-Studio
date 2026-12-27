@@ -13,3 +13,4 @@ FillPlan planFill(const Book &, int sheet, QStringList candidates, bool bestFit,
 void applyFill(Book &, const FillPlan &);
 QList<int> placePhotos(Book &, int sheet, int target, QPoint point,
                        QStringList keys);
+void swapFramePhotos(Spread &, int, int);

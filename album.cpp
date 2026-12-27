@@ -1,5 +1,6 @@
 #include "album.h"
 #include "omega/foundation/geometry.hpp"
+#include "photo_detail.h"
 QString digest(const QByteArray &data) {
   return QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
 }
@@ -26,6 +27,16 @@ static QImage decode(QByteArray data, int bound, QSize *original = nullptr) {
   if (img.colorSpace().isValid())
     img.convertToColorSpace(QColorSpace::SRgb);
   return img;
+}
+QImage photoDetail(const Asset &a, int longEdge) {
+  if (longEdge <= qMax(a.proxy.width(), a.proxy.height()) ||
+      a.proxy.size() == a.pixels || a.placeholder())
+    return a.proxy;
+  try {
+    return decode(a.bytes, qBound(384, longEdge, 2560));
+  } catch (const std::exception &) {
+    return a.proxy;
+  }
 }
 QString Book::add(QString name, QByteArray data) {
   require(data.size() <= 128 * 1024 * 1024, "Image exceeds 128 MiB");

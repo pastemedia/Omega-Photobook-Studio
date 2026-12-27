@@ -1,4 +1,5 @@
 #pragma once
+#include "photo_detail.h"
 #include "selection.h"
 #include "tools_ui.h"
 #include <QtWidgets>
@@ -37,10 +38,129 @@ public:
     if (typing)
       placeTextBar();
   }
+  QImage cropImage;
+  std::optional<Frame> cropDraft;
+  std::optional<QPointF> cropDrag;
+  std::function<void(bool)> cropMode;
+  std::function<void(int)> cropLevel;
+  std::function<void(int, Frame)> commitCrop;
+  std::function<void(int, int)> swapPhotos;
+  std::function<void(bool)> swapMode;
+  bool swapping = false;
+  int swapFrom = 0;
+  QPointF swapPoint;
+  void setSwap(bool enabled) {
+    if (enabled && (cropDraft || typing))
+      return;
+    cancel();
+    swapping = enabled;
+    swapFrom = 0;
+    if (swapMode)
+      swapMode(enabled);
+    if (enabled) {
+      setFocus();
+      setCursor(Qt::CrossCursor);
+    } else
+      unsetCursor();
+    update();
+  }
+  bool canCrop(int id) const {
+    return id > 0 && id <= page().frames.size() && !page().fixed(id) &&
+           !page().hidden(page().layer(id)) &&
+           !book->assets.constFind(page().frames[id - 1].asset)->placeholder();
+  }
+  void beginCrop(int id) {
+    if (typing || cropDraft || !canCrop(id))
+      return;
+    setSwap(false);
+    selectIds({id});
+    cropDraft = page().frames[id - 1];
+    cropImage =
+        photoDetail(book->assets.constFind(cropDraft->asset).value(), 2560);
+    if (cropMode)
+      cropMode(true);
+    if (cropLevel)
+      cropLevel(qRound(cropDraft->zoom * 100));
+    setFocus();
+    setCursor(Qt::OpenHandCursor);
+    update();
+  }
+  void finishCrop(bool save) {
+    if (!cropDraft)
+      return;
+    Frame f = *cropDraft;
+    int id = key();
+    cropDraft.reset();
+    cropImage = {};
+    cropDrag.reset();
+    if (cropMode)
+      cropMode(false);
+    unsetCursor();
+    setFocus();
+    const auto &old = page().frames.at(id - 1);
+    if (save && commitCrop &&
+        (f.x != old.x || f.y != old.y || f.zoom != old.zoom))
+      commitCrop(id, f);
+    update();
+  }
+  QPointF localPhoto(QPointF pt) const {
+    const auto &f = *cropDraft;
+    return rotation(f.rect, f.layer.angle, f.layer.shear)
+               .inverted()
+               .map(view.inverted().map(pt)) -
+           f.rect.topLeft();
+  }
+  void adjustCrop(double zoom, QPointF anchor = {}, QPointF motion = {}) {
+    if (!cropDraft)
+      return;
+    auto &f = *cropDraft;
+    auto pixels = book->assets.constFind(f.asset)->pixels;
+    double scale = qMax(double(f.rect.width()) / pixels.width(),
+                        double(f.rect.height()) / pixels.height());
+    zoom = qBound(1., zoom, 10.);
+    // Preserve the image point under the cursor while magnifying.
+    auto axis = [&](double p, double size, double frame, double cursor,
+                    double delta) {
+      double travel = size * zoom - frame;
+      if (travel < 1e-6)
+        return .5;
+      double position = ((size * f.zoom - frame) * p + cursor) * zoom / f.zoom -
+                        cursor - delta;
+      return qBound(0., position / travel, 1.);
+    };
+    f.x = axis(f.x, pixels.width() * scale, f.rect.width(), anchor.x(),
+               motion.x());
+    f.y = axis(f.y, pixels.height() * scale, f.rect.height(), anchor.y(),
+               motion.y());
+    f.zoom = zoom;
+    if (cropLevel)
+      cropLevel(qRound(zoom * 100));
+    update();
+  }
+  void centerZoom(double value) {
+    if (cropDraft)
+      adjustCrop(value, QPointF(cropDraft->rect.width() / 2.,
+                                cropDraft->rect.height() / 2.));
+  }
+  void resetCrop() {
+    if (!cropDraft)
+      return;
+    cropDraft->x = cropDraft->y = .5;
+    centerZoom(1);
+  }
   void wheelEvent(QWheelEvent *e) override {
     double amount = e->angleDelta().y();
     if (!amount)
       amount = e->pixelDelta().y();
+    if (cropDraft) {
+      auto pos = localPhoto(e->position());
+      if (QRectF(QPointF(), cropDraft->rect.size()).contains(pos))
+        adjustCrop(cropDraft->zoom * std::pow(1.12, amount / 120.), pos);
+      else
+        centerZoom(cropDraft->zoom * std::pow(1.12, amount / 120.));
+      e->accept();
+      return;
+    }
     if (amount && !panning)
       zoomTo(zoom * std::pow(1.2, amount / 120.), e->position());
     e->accept();
@@ -54,6 +174,7 @@ public:
       QWidget::keyReleaseEvent(e);
   }
   void focusOutEvent(QFocusEvent *e) override {
+    cropDrag.reset();
     hand = panning = false;
     unsetCursor();
     QWidget::focusOutEvent(e);
@@ -160,10 +281,12 @@ public:
         size.width(), size.height());
   }
   void beginText(std::optional<QPointF> pt = {}) {
-    if (typing || element < 0 || page().fixed(key()) ||
+    if (cropDraft || typing || element < 0 || page().fixed(key()) ||
         page().hidden(page().layer(key())) ||
         page().elements[element].type >= 3)
       return;
+    if (swapping)
+      setSwap(false);
     cancel();
     draft = page().elements[element];
     loadText(*input, draft);
@@ -351,6 +474,7 @@ public:
   }
   int key() const { return element >= 0 ? -element - 1 : selected + 1; }
   void cancel() {
+    swapFrom = 0;
     marquee = false;
     marqueeHits.clear();
     rubber = {};
@@ -437,6 +561,30 @@ public:
     p.fillRect(paper().translated(0, 4 / s), QColor("#c7d2cc"));
     QString feedback;
     bool invalid = false;
+    if (cropDraft) {
+      Book preview = *book;
+      preview.sheets[sheet].frames[selected] = *cropDraft;
+      preview.assets[cropDraft->asset].proxy = cropImage;
+      preview.draw(p, sheet, true);
+      p.resetTransform();
+      QPainterPath shade;
+      shade.addRect(rect());
+      shade.addPolygon(view.map(outline(key())));
+      p.fillPath(shade, QColor(9, 28, 26, 128));
+      p.setTransform(rotation(cropDraft->rect, cropDraft->layer.angle,
+                              cropDraft->layer.shear) *
+                     view);
+      auto r = QRectF(cropDraft->rect);
+      p.setPen(QPen(Qt::white, 2 / s));
+      p.drawRect(r);
+      p.setPen(QPen(QColor(255, 255, 255, 160), 1 / s));
+      for (int i : {1, 2}) {
+        double x = r.x() + i * r.width() / 3, y = r.y() + i * r.height() / 3;
+        p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()));
+        p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
+      }
+      return;
+    }
     if (typing) {
       Book preview = *book;
       preview.sheets[sheet].layer(key()).hidden = true;
@@ -567,6 +715,29 @@ public:
       drawType(&p, draft, &state);
       return;
     }
+    if (swapping) {
+      int target = hit(swapPoint, true);
+      for (int i = 1; i <= page().frames.size(); ++i) {
+        if (page().hidden(page().layer(i)))
+          continue;
+        QColor c = page().fixed(i) ? QColor("#b54941")
+                   : i == swapFrom ? QColor("#ffaa44")
+                                   : QColor("#068b71");
+        p.setPen(QPen(c, i == target || i == swapFrom ? 3 : 1.5, Qt::DashLine));
+        c.setAlpha(i == target ? 80 : 12);
+        p.setBrush(c);
+        p.drawPolygon(view.map(outline(i)));
+      }
+      if (swapFrom) {
+        p.setOpacity(.85);
+        auto photo =
+            book->assets.constFind(page().frames.at(swapFrom - 1).asset)
+                ->proxy.scaled(110, 85, Qt::KeepAspectRatio,
+                               Qt::SmoothTransformation);
+        p.drawImage(swapPoint + QPointF(12, 12), photo);
+      }
+      return;
+    }
     if (hoverPhoto) {
       int id = hit(*hoverPhoto, true);
       bool locked = id && page().fixed(id);
@@ -660,6 +831,27 @@ public:
   void mousePressEvent(QMouseEvent *e) override {
     cancel();
     auto pt = e->position();
+    if (cropDraft) {
+      if (e->button() == Qt::LeftButton) {
+        auto local = localPhoto(pt);
+        if (QRectF(QPointF(), cropDraft->rect.size()).contains(local)) {
+          cropDrag = local;
+          setCursor(Qt::ClosedHandCursor);
+        } else
+          finishCrop(true);
+      }
+      return;
+    }
+    if (!typing && e->button() == Qt::LeftButton &&
+        (swapping || (e->modifiers().testFlag(Qt::AltModifier) &&
+                      e->modifiers().testFlag(Qt::ShiftModifier)))) {
+      setSwap(true);
+      swapPoint = pt;
+      int id = hit(pt, true);
+      if (id && !page().fixed(id))
+        swapFrom = id;
+      return;
+    }
     if (typing) {
       if (!QRectF(draft.rect).contains(textPoint(pt)))
         finishText(true);
@@ -760,6 +952,8 @@ public:
     }
   }
   void mouseDoubleClickEvent(QMouseEvent *e) override {
+    if (cropDraft || swapping)
+      return;
     if (typing) {
       auto c = input->textCursor();
       c.select(QTextCursor::WordUnderCursor);
@@ -768,6 +962,10 @@ public:
       return;
     }
     int id = hit(e->position());
+    if (canCrop(id) && e->button() == Qt::LeftButton) {
+      beginCrop(id);
+      return;
+    }
     if (id < 0 && page().elements[-id - 1].type < 3 && !page().fixed(id)) {
       select(id);
       if (pick)
@@ -780,6 +978,19 @@ public:
       inspect();
   }
   void mouseMoveEvent(QMouseEvent *e) override {
+    if (cropDraft) {
+      if (cropDrag && (e->buttons() & Qt::LeftButton)) {
+        auto here = localPhoto(e->position());
+        adjustCrop(cropDraft->zoom, {}, here - *cropDrag);
+        cropDrag = here;
+      }
+      return;
+    }
+    if (swapping) {
+      swapPoint = e->position();
+      update();
+      return;
+    }
     if (typing) {
       if (selecting)
         placeCaret(e->position(), true);
@@ -988,7 +1199,19 @@ public:
       matches = {};
     update();
   }
-  void mouseReleaseEvent(QMouseEvent *) override {
+  void mouseReleaseEvent(QMouseEvent *e) override {
+    if (cropDraft) {
+      cropDrag.reset();
+      setCursor(Qt::OpenHandCursor);
+      return;
+    }
+    if (swapping) {
+      int from = swapFrom, to = hit(e->position(), true);
+      setSwap(false);
+      if (from && to && to != from && !page().fixed(to) && swapPhotos)
+        swapPhotos(from, to);
+      return;
+    }
     if (typing) {
       selecting = false;
       return;
@@ -1032,6 +1255,24 @@ public:
       moveItem(r, angle);
   }
   void keyPressEvent(QKeyEvent *e) override {
+    if (cropDraft) {
+      auto k = e->key();
+      if (k == Qt::Key_Escape)
+        finishCrop(false);
+      else if (k == Qt::Key_Return || k == Qt::Key_Enter)
+        finishCrop(true);
+      else if (k == Qt::Key_Plus || k == Qt::Key_Equal)
+        centerZoom(cropDraft->zoom * 1.12);
+      else if (k == Qt::Key_Minus)
+        centerZoom(cropDraft->zoom / 1.12);
+      else if (k == Qt::Key_0)
+        resetCrop();
+      return;
+    }
+    if (swapping && e->key() == Qt::Key_Escape) {
+      setSwap(false);
+      return;
+    }
     if (e->key() == Qt::Key_Space) {
       hand = true;
       if (!panning)
@@ -1064,7 +1305,7 @@ public:
   std::function<bool(int, QPoint, QStringList)> dropPhotos;
   std::optional<QPointF> hoverPhoto;
   bool acceptsPhotos(QDropEvent *e) const {
-    if (typing || !dropPhotos || page().locked ||
+    if (typing || cropDraft || swapping || !dropPhotos || page().locked ||
         !(e->possibleActions() & Qt::CopyAction))
       return false;
     if (library && e->source() == library)

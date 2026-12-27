@@ -132,3 +132,16 @@ QList<int> placePhotos(Book &b, int index, int target, QPoint point,
   }
   return ids;
 }
+
+void swapFramePhotos(Spread &s, int first, int second) {
+  require(first != second && first > 0 && second > 0 &&
+              first <= s.frames.size() && second <= s.frames.size() &&
+              editable(s, first - 1) && editable(s, second - 1),
+          "Choose two visible, unlocked and unpinned photo frames.");
+  auto &a = s.frames[first - 1], &b = s.frames[second - 1];
+  std::swap(a.asset, b.asset);
+  std::swap(a.caption, b.caption);
+  std::swap(a.x, b.x);
+  std::swap(a.y, b.y);
+  std::swap(a.zoom, b.zoom);
+}

@@ -1,12 +1,18 @@
-# Omega Photobook Studio · 0.12 photo placement preview
+# Omega Photobook Studio · 0.13 photo editing and album preview
 
 Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
 
 ## Install the Windows x64 preview
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.12.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.13.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
 
-**Project compatibility** — Version 0.12 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+**Project compatibility** — Version 0.13 opens project versions 1–6 and writes schema 6. Use Save As to keep an original for older versions.
+
+## Swap, crop and review
+
+- **Swap photos** arms a single drag between frames on the current sheet. Use the button below the canvas, Ctrl+Shift+X or hold Alt+Shift while dragging. The photo, caption, zoom and relative crop position travel together. Frame position, rotation, opacity and grouping stay in place. Check framing after a swap between different aspect ratios. Hidden, locked and pinned frames are protected. Esc cancels.
+- **Crop on canvas.** Double-click a photo or select it and press Ctrl+Shift+R. Drag inside the grid to reposition. Scroll to zoom around the pointer, or use the slider or + and − for centre zoom from 100% to 1000%. Reset or 0 restores a centred fill. Press Enter, click Apply or click outside the frame to commit one undo step. Esc or Cancel discards the draft. Crop / caption still offers numeric adjustments.
+- **Full-screen preview.** Press F11 to open the current sheet. Use the left and right arrow keys, Page Up and Page Down, Space, the mouse wheel or click either side. Drag horizontally to turn a page. Home and End jump to the covers and the slider jumps directly to a spread. Clear Page flips for instant changes. Esc or F11 returns to the original editing position. This RGB preview uses scaled photos and a visual centre fold. Use the export tools for print checks.
 
 ## Photo placement and template management
 

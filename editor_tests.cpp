@@ -1,4 +1,5 @@
 #include "canvas.h"
+#include "flipbook.h"
 #include "placement.h"
 #include "tools_ui.h"
 #include "workspace.h"
@@ -749,6 +750,109 @@ int main(int argc, char **argv) {
     filling.sheets[1].frames[0].pinned = true;
     surface.dragMoveEvent(&movePhoto);
     require(!movePhoto.isAccepted(), "Pinned drop refused");
+    Book photos;
+    photos.add("wide.png", bytes);
+    photos.add("tall.png", portraitBytes);
+    auto &frames = photos.sheets[1].frames;
+    frames << Frame{wide, {20000, 30000, 140000, 140000}, .5, .5, 1, "First"}
+           << Frame{tall, {250000, 30000, 140000, 140000}, .4, .6, 2, "Second"};
+    frames[0].layer.angle = 15;
+    frames[0].layer.shear = .15;
+    frames[0].fade.start = 75;
+    auto stable = frames[0].id;
+    canvas.book = &photos;
+    canvas.select(0);
+    canvas.fit();
+    canvas.grab();
+    auto framePoint = [&](int n, QPointF local) {
+      const auto &f = frames.at(n);
+      return canvas.view.map(rotation(f.rect, f.layer.angle, f.layer.shear)
+                                 .map(QPointF(f.rect.topLeft()) + local));
+    };
+    auto firstCenter = framePoint(0, {70000, 70000});
+    auto secondCenter = framePoint(1, {70000, 70000});
+    int swaps = 0, commits = 0;
+    canvas.swapPhotos = [&](int a, int b) {
+      swapFramePhotos(photos.sheets[1], a, b);
+      ++swaps;
+    };
+    canvas.setSwap(true);
+    drag(firstCenter, secondCenter);
+    require(swaps == 1 && frames[0].asset == tall && frames[0].zoom == 2 &&
+                frames[0].caption == "Second" && frames[0].id == stable &&
+                frames[0].fade.start == 75 && frames[0].layer.angle == 15 &&
+                frames[1].asset == wide,
+            "Swap photo contents only");
+    frames[1].pinned = true;
+    drag(firstCenter, secondCenter, Qt::AltModifier | Qt::ShiftModifier);
+    require(swaps == 1, "Pinned target swap");
+    frames[1].pinned = false;
+    drag(secondCenter, firstCenter, Qt::AltModifier | Qt::ShiftModifier);
+    require(swaps == 2 && frames[0].asset == wide, "Modifier swap");
+    canvas.commitCrop = [&](int id, Frame f) {
+      frames[id - 1] = f;
+      ++commits;
+    };
+    QMouseEvent begin(QEvent::MouseButtonDblClick, firstCenter, firstCenter,
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    canvas.mouseDoubleClickEvent(&begin);
+    require(canvas.cropDraft && canvas.cropImage.width() == 1600,
+            "Crop photo detail");
+    auto cursorPoint = framePoint(0, {35000, 35000});
+    QWheelEvent wheelEvent(cursorPoint, cursorPoint, {}, QPoint(0, 120),
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                           false);
+    canvas.wheelEvent(&wheelEvent);
+    require(canvas.zoom == 1 && qAbs(canvas.cropDraft->zoom - 1.12) < .001 &&
+                qAbs(canvas.cropDraft->y - .25) < .001,
+            "Cursor anchored crop zoom");
+    drag(firstCenter, framePoint(0, {90000, 70000}));
+    require(canvas.cropDraft->x < .45 && qAbs(canvas.cropDraft->y - .25) < .001,
+            "Local drag on transformed photo");
+    canvas.keyPressEvent(&escape);
+    require(!canvas.cropDraft && frames[0].zoom == 1 && commits == 0,
+            "Cancel crop");
+    canvas.beginCrop(1);
+    canvas.centerZoom(12);
+    drag(firstCenter, framePoint(0, {-2000000, 2000000}));
+    require(canvas.cropDraft->zoom == 10 && canvas.cropDraft->x == 1 &&
+                canvas.cropDraft->y == 0,
+            "Crop bounds");
+    canvas.resetCrop();
+    canvas.centerZoom(2);
+    QKeyEvent acceptCrop(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    canvas.keyPressEvent(&acceptCrop);
+    require(commits == 1 && frames[0].zoom == 2 && frames[0].x == .5 &&
+                frames[0].y == .5,
+            "Commit once");
+    auto asTemplate = makeTemplate(photos);
+    canvas.book = &asTemplate;
+    canvas.beginCrop(1);
+    require(!canvas.cropDraft, "Placeholder crop");
+    photos.save("photo-edit.ophoto");
+    require(Book::open("photo-edit.ophoto").sheets[1].frames[0].zoom == 2,
+            "Crop round trip");
+    Flipbook reader(nullptr, photos, 0);
+    reader.resize(920, 620);
+    reader.show();
+    app.processEvents();
+    reader.go(-1);
+    require(reader.index() == 0, "Front boundary");
+    reader.go(1);
+    QEventLoop waitTurn;
+    QTimer::singleShot(145, &waitTurn, &QEventLoop::quit);
+    waitTurn.exec();
+    reader.grab().save("flipping.png");
+    reader.go(2);
+    reader.go(100);
+    require(reader.index() == 2, "Back boundary");
+    reader.go(1, false);
+    reader.grab().save("spread-preview.png");
+    QKeyEvent homeKey(QEvent::KeyPress, Qt::Key_Home, Qt::NoModifier);
+    QApplication::sendEvent(&reader, &homeKey);
+    require(reader.index() == 0, "Go to front cover");
+    QApplication::sendEvent(&reader, &escape);
+    require(!reader.isVisible(), "Exit preview");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();
