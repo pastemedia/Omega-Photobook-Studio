@@ -3,7 +3,7 @@
 QString digest(const QByteArray &data) {
   return QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
 }
-static QImage decode(QByteArray data, int bound) {
+static QImage decode(QByteArray data, int bound, QSize *original = nullptr) {
   QBuffer buf(&data);
   buf.open(QIODevice::ReadOnly);
   QImageReader r(&buf);
@@ -13,6 +13,11 @@ static QImage decode(QByteArray data, int bound) {
   require(s.width() > 0 && s.height() > 0 &&
               qint64(s.width()) * s.height() <= 62000000,
           "Invalid or oversized image");
+  if (original) {
+    *original = s;
+    if (r.transformation().testFlag(QImageIOHandler::TransformationRotate90))
+      original->transpose();
+  }
   r.setAutoTransform(true);
   if (bound && qMax(s.width(), s.height()) > bound)
     r.setScaledSize(s.scaled(bound, bound, Qt::KeepAspectRatio));
@@ -27,10 +32,14 @@ QString Book::add(QString name, QByteArray data) {
   auto key = digest(data);
   if (assets.contains(key))
     return key;
-  auto im = decode(data, 0);
-  assets.insert(key, {QFileInfo(name).fileName(), data, im.size(),
-                      im.scaled(480, 480, Qt::KeepAspectRatio,
-                                Qt::SmoothTransformation)});
+  qint64 payload = data.size();
+  for (const auto &a : std::as_const(assets))
+    payload += a.bytes.size();
+  require(payload <= 1008LL * 1024 * 1024 && order.size() < 10000,
+          "Portable album capacity exceeded");
+  QSize original;
+  auto proxy = decode(data, 384, &original);
+  assets.insert(key, {QFileInfo(name).fileName(), data, original, proxy});
   order << key;
   return key;
 }

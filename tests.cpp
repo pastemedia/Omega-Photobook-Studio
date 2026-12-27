@@ -60,6 +60,37 @@ int main(int argc, char **argv) {
       rejected = true;
     }
     require(rejected, "Invalid archive accepted");
+    Book collection;
+    QImage tiny(40, 30, QImage::Format_RGB32);
+    for (int i = 0; i < 1000; i++) {
+      tiny.fill(QColor::fromRgb(i));
+      QByteArray bytes;
+      QBuffer buf(&bytes);
+      buf.open(QIODevice::WriteOnly);
+      require(tiny.save(&buf, "PNG"), "Fixture creation failed");
+      collection.add(QString::number(i) + ".png", bytes);
+    }
+    require(collection.assets.size() == 1000, "Lost images");
+    collection.draft(123);
+    collection.save("library.ophoto");
+    auto restored = Book::open("library.ophoto");
+    QSet<QString> placed;
+    for (auto &s : restored.sheets)
+      for (auto &f : s.frames)
+        placed.insert(f.asset);
+    require(placed.size() == 1000 && restored.pages() == 502,
+            "Large draft lost images");
+    bool corrupt = false;
+    try {
+      collection.add("bad.jpg", "broken");
+    } catch (...) {
+      corrupt = true;
+    }
+    require(corrupt && collection.order.size() == 1000,
+            "Corrupt image not isolated");
+    require(copy.assets.first().pixels == QSize(1600, 800) &&
+                copy.assets.first().proxy.width() <= 384,
+            "Proxy scaling");
     Book school;
     QFile csv("class.csv");
     require(csv.open(QIODevice::WriteOnly), "Cannot create roster");

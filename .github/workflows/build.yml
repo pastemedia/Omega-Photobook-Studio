@@ -6,7 +6,7 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: sudo apt-get update && sudo apt-get install -y qt6-base-dev qt6-image-formats-plugins libzip-dev qpdf ninja-build
       - run: cmake -S . -B build -G Ninja && cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
@@ -15,7 +15,7 @@ jobs:
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
@@ -33,7 +33,7 @@ jobs:
           $env:QT_QPA_PLATFORM = "offscreen"
           $p = Start-Process stage/OmegaPhotobookStudio.exe -ArgumentList "--smoke" -Wait -PassThru
           exit $p.ExitCode
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Omega-Photobook-Studio-x64-unsigned-test
           path: stage/
