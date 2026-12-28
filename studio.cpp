@@ -1,4 +1,6 @@
 #include "studio.h"
+#include "about_ui.h"
+#include "updater.h"
 
 namespace {
 class ToolbarOverflowFilter : public QObject {
@@ -789,9 +791,21 @@ Studio::Studio() {
           [&] { run([&] { place(); }); });
   auto bar = addToolBar("Album");
   bar->setMovable(false);
-  auto brand = new QLabel("Ω  STUDIO");
+  auto *brandWrap = new QWidget;
+  auto *brandRow = new QHBoxLayout(brandWrap);
+  brandRow->setContentsMargins(8, 0, 8, 0);
+  brandRow->setSpacing(6);
+  auto *brandIcon = new QLabel;
+  brandIcon->setPixmap(QPixmap(":/assets/app_icon.png")
+                           .scaled(22, 22, Qt::KeepAspectRatio,
+                                   Qt::SmoothTransformation));
+  brandIcon->setFixedSize(22, 22);
+  auto *brand = new QLabel("STUDIO");
   brand->setObjectName("brand");
-  bar->addWidget(brand);
+  brand->setStyleSheet("padding:0;");
+  brandRow->addWidget(brandIcon);
+  brandRow->addWidget(brand);
+  bar->addWidget(brandWrap);
   bar->addSeparator();
   bar->setIconSize({18, 18});
   bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -1746,12 +1760,33 @@ Studio::Studio() {
       });
     }
   }
+  auto *helpMenu = menuBar()->addMenu("&Help");
+  action(helpMenu, "Check for updates…", [this] { checkForUpdates(this, false); });
+  auto *autoUpdateAct = helpMenu->addAction("Auto-check for updates on startup");
+  autoUpdateAct->setCheckable(true);
+  const bool autoUpdateOn =
+      QSettings("Omega", "Photobook Studio").value("autoUpdate", true).toBool();
+  autoUpdateAct->setChecked(autoUpdateOn);
+  connect(autoUpdateAct, &QAction::toggled, this, [](bool on) {
+    QSettings("Omega", "Photobook Studio").setValue("autoUpdate", on);
+  });
+  helpMenu->addSeparator();
+  action(helpMenu, "About Omega Photobook Studio…",
+         [this] { showAboutDialog(this); });
   if (current < 0)
     load(Book(), {});
+  if (!QCoreApplication::arguments().contains("--smoke") && autoUpdateOn)
+    QTimer::singleShot(3500, this, [this] { checkForUpdates(this, true); });
 }
 
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
+  app.setApplicationName("Omega Photobook Studio");
+  app.setOrganizationName("Omega Offset Printers");
+#ifdef OMEGA_APP_VERSION
+  app.setApplicationVersion(OMEGA_APP_VERSION);
+#endif
+  app.setWindowIcon(QIcon(":/assets/app_icon.png"));
   Studio w;
   if (app.arguments().contains("--smoke") &&
       qEnvironmentVariableIsSet("OMEGA_UI_TEST") &&

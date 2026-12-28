@@ -1,6 +1,7 @@
 #include "album.h"
 #include "lab_presets.h"
 #include "proofing.h"
+#include "updater.h"
 #include <cstring>
 int main(int argc, char **argv) {
   QGuiApplication app(argc, argv);
@@ -220,7 +221,8 @@ int main(int argc, char **argv) {
                 v9.sheets[1].review.comment == "Slightly brighter",
             "Import client review JSON");
 
-    // 3. Synthetic uncompressed 16-bit Bayer CFA Adobe DNG RAW decode
+    // 3a. Synthetic uncompressed 16-bit Bayer CFA Adobe DNG RAW decode (LibRaw)
+#ifdef OMEGA_HAVE_LIBRAW
     {
       const quint16 rw = 64, rh = 48;
       QByteArray dng;
@@ -245,7 +247,6 @@ int main(int argc, char **argv) {
       const quint32 ifdOff = 8;
       const quint32 nextIfd = 0;
       const quint32 extraOff = ifdOff + 2 + numEntries * 12 + 4;
-      // Extra data: CFAPattern (4), ColorMatrix1 (9 rationals = 72), BlackLevel (4), WhiteLevel (4)
       const quint32 cmOff = extraOff;
       const quint32 stripOff = cmOff + 72;
       dng.append("II", 2);
@@ -289,8 +290,57 @@ int main(int argc, char **argv) {
                   !rawBook.assets[rk].proxy.isNull(),
               "Synthetic DNG RAW decode via LibRaw");
     }
+#endif
+    // 3b. Embedded-JPEG RAW fallback (works with or without LibRaw)
+    {
+      QImage preview(120, 80, QImage::Format_RGB32);
+      preview.fill(QColor("#2c6e63"));
+      QByteArray jpg;
+      QBuffer jbuf(&jpg);
+      jbuf.open(QIODevice::WriteOnly);
+      require(preview.save(&jbuf, "JPEG", 90), "Encode embedded RAW preview");
+      QByteArray fakeRaf("FUJIFILMCCD-RAW 0201");
+      fakeRaf.append(QByteArray(32, '\0'));
+      fakeRaf.append(jpg);
+      QString rafPath = tmp.filePath("preview.raf");
+      QFile rf2(rafPath);
+      require(rf2.open(QIODevice::WriteOnly) &&
+                  rf2.write(fakeRaf) == fakeRaf.size(),
+              "Write embedded-JPEG RAW");
+      rf2.close();
+      Book rafBook;
+      QString rk = rafBook.addLinked(rafPath);
+      require(rafBook.assets.contains(rk) &&
+                  rafBook.assets[rk].pixels == QSize(120, 80),
+              "Embedded-JPEG RAW fallback decode");
+    }
 
-    // 4. Lab presets catalog validation
+    // 4. Updater version comparison & GitHub Release JSON parsing
+    require(compareVersions("0.21.0", "0.22.0") < 0 &&
+                compareVersions("v0.22.0", "0.22.0") == 0 &&
+                compareVersions("1.0.0", "0.99.9") > 0,
+            "Updater semver comparison");
+    const QByteArray sampleRelease = R"JSON({
+      "tag_name": "v0.23.0",
+      "name": "Omega Photobook Studio v0.23.0",
+      "body": "Test release notes",
+      "html_url": "https://github.com/pastemedia/Omega-Photobook-Studio/releases/tag/v0.23.0",
+      "assets": [
+        {"name": "Omega-Photobook-Studio-0.23.0-x64-Setup.exe", "size": 12345678,
+         "browser_download_url": "https://example.com/setup.exe"},
+        {"name": "Omega-Photobook-Studio-0.23.0-x64-Setup.exe.sha256", "size": 120,
+         "browser_download_url": "https://example.com/setup.exe.sha256"}
+      ]
+    })JSON";
+    const ReleaseInfo parsed = parseGithubRelease(sampleRelease);
+    require(parsed.valid() && parsed.version == "0.23.0" &&
+                parsed.installerName ==
+                    "Omega-Photobook-Studio-0.23.0-x64-Setup.exe" &&
+                !parsed.sha256Url.isEmpty() &&
+                parsed.installerSize == 12345678,
+            "Updater release JSON parse");
+
+    // 5. Lab presets catalog validation
     const auto &presets = labPresets();
     require(presets.size() >= 10, "Expected >=10 preloaded lab presets");
     for (const auto &p : presets) {

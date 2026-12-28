@@ -6,6 +6,11 @@
 #include "production.h"
 #include <cmath>
 #ifdef OMEGA_HAVE_LIBRAW
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
 #include <libraw/libraw.h>
 #endif
 

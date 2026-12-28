@@ -1,0 +1,25 @@
+Omega Photobook Studio — Desktop Edition
+========================================================================
+
+Author:    POD Manipur (podmanipur@gmail.com)
+Publisher: Omega Offset Printers
+License:   GNU General Public License v3.0 or later (GPL-3.0)
+Website:   https://github.com/pastemedia/Omega-Photobook-Studio
+
+KEY FEATURES
+- Offline wedding, travel & portfolio photobook designer
+- Indian wedding collections, decor assets & smart/creative layouts
+- Offline photo culling, face-aware cropping & gutter fold protection
+- Non-destructive photo tone adjustments & LibRaw RAW/DNG/WebP support
+- Preloaded print lab presets (Canvera, Karizma, Printo, WHCC, Miller's, Blurb)
+- Live ICC CMYK soft-proofing, gamut warning, PDF/X-4 output intent,
+  vector text outlines (K-only black) & Spot Foil / UV /Separation plates
+- Self-contained HTML5 client proofing flipbook & JSON review notes
+
+UPDATES & PRIVACY
+All albums, photos, and face detection run 100% locally on your computer.
+Omega Photobook Studio optionally checks GitHub Releases on startup so
+you can download and install verified updates with one click. You can
+disable auto-check anytime under Help -> Auto-check for updates on startup.
+
+Store your album files (.ophoto) outside the installation directory.

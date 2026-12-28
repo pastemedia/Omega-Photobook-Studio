@@ -139,7 +139,7 @@ void exportClientProofHtml(const Book &book, const QString &htmlPath,
 </head>
 <body>
 <header>
-  <span class="brand">Ω STUDIO</span>
+  <span class="brand" style="display:inline-flex;align-items:center;gap:8px"><svg width="22" height="22" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg"><rect x="10" y="10" width="236" height="236" rx="52" fill="#0c594b" stroke="#e4bd6d" stroke-width="10"/><polygon points="42,102 84,94 124,102 124,196 84,190 42,196" fill="#fcf8ef"/><polygon points="132,102 172,94 214,102 214,196 172,190 132,196" fill="#f7f1e4"/><rect x="124" y="100" width="8" height="96" fill="#122a30"/><rect x="52" y="114" width="62" height="62" rx="4" fill="#1d6c61"/><rect x="142" y="114" width="62" height="34" rx="4" fill="#c05c4a"/><polygon points="122,196 134,196 134,224 128,217 122,224" fill="#e4bd6d"/></svg>PHOTOBOOK STUDIO</span>
   <h1 id="albumTitle"></h1>
   <input id="clientName" type="text" placeholder="Your name (optional)">
   <button id="exportBtn" class="primary">Download review notes (.json)</button>

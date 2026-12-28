@@ -15,11 +15,20 @@ if (!$crt) { throw 'No x64 C++ runtime' }
 Copy-Item "$($crt.FullName)\*.dll" stage -Force
 Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\share\libzip\copyright" stage/libzip-LICENSE.txt
 Copy-Item "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\share\lcms\copyright" stage/lcms-LICENSE.txt
+$librawNotice = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\share\libraw\copyright"
+if (Test-Path $librawNotice) {
+    Copy-Item $librawNotice stage/libraw-LICENSE.txt
+}
 & $compiler "/DStudioVersion=$version" packaging/studio.iss
 if ($LASTEXITCODE) { throw 'Installer compilation failed' }
 $setup = (Get-Item "installer\*-Setup.exe").FullName
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 "$hash  $(Split-Path $setup -Leaf)" | Set-Content "$setup.sha256" -Encoding ascii
+$portable = "installer\Omega-Photobook-Studio-$version-x64-Portable.zip"
+if (Test-Path $portable) { Remove-Item $portable -Force }
+Compress-Archive -Path "stage\*" -DestinationPath $portable -CompressionLevel Optimal
+$pHash = (Get-FileHash $portable -Algorithm SHA256).Hash.ToLower()
+"$pHash  $(Split-Path $portable -Leaf)" | Set-Content "$portable.sha256" -Encoding ascii
 
 # Verify the package outside the build tree, without developer Qt on PATH.
 $folder = Join-Path $env:RUNNER_TEMP 'Omega Album QA'

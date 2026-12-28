@@ -1,12 +1,14 @@
-# Omega Photobook Studio · 0.21 Wedding design assets
+# Omega Photobook Studio · 0.22 Release Edition
 
-Offline Qt 6 desktop editor for photo albums. This build makes RGB customer proofs. **Do not send its output directly to press.** Validate the separate CMYK export with your print operator.
+Offline Qt 6 desktop editor for wedding, travel, and portfolio photobooks. Includes PDF customer proofs, HTML5 client proofing flipbooks, non-destructive photo tone & RAW/DNG support, print lab presets, ICC CMYK soft-proofing, PDF/X-4 output intent with vector text (K-only black) & spot foil/UV plates, and offline face-aware cropping. Verify press output with your print operator.
 
-## Install the Windows x64 preview
+## Install on Windows x64
 
-Download the **Omega-Photobook-Studio-x64-Setup** artifact from a successful Native checks run. Extract the ZIP and compare the SHA-256 from PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.21.0-x64-Setup.exe` with the adjacent checksum. The installer is unsigned. It installs per user, creates a Start menu entry and offers an optional desktop shortcut. Use Windows Settings to uninstall. Store albums outside the installation directory. CI exercises installation, reinstallation, startup, PDF export and removal on a Windows Server runner. A physical Windows 10/11 pilot is still required.
+Download **`Omega-Photobook-Studio-0.22.0-x64-Setup.exe`** (or the portable ZIP) from [GitHub Releases](https://github.com/pastemedia/Omega-Photobook-Studio/releases/latest) and verify its SHA-256 against the adjacent `.sha256` file using PowerShell `Get-FileHash .\Omega-Photobook-Studio-0.22.0-x64-Setup.exe`. The installer is unsigned, installs per user with a modern setup wizard (license, install info, optional desktop shortcut, and `.ophoto`/`.otemplate` file associations), and supports automatic update checks from **Help → Check for updates…**. Use Windows Settings to uninstall. Store albums outside the installation directory.
 
-**Project compatibility** — Version 0.21 opens project versions 1–8. Albums with custom backgrounds, textures, frames, borders or clipart use schema 8 and require Studio 0.21 or newer. Albums and templates with only shaped frames use schema 7 and require Studio 0.16 or newer. Use 0.17 or later to retain custom grid handles when saving. Other projects still save as schema 6. Use Save As to keep an original for older versions.
+**Author:** POD Manipur (`podmanipur@gmail.com`)  •  **Publisher:** Omega Offset Printers  •  **License:** GPL-3.0-or-later
+
+**Project compatibility** — Version 0.22 opens project versions 1–9. Albums with non-destructive tone adjustments, spot foil/UV finishes, or client review notes use schema 9. Custom backgrounds, textures, frames, borders, or clipart use schema 8; shaped frames use schema 7. Other projects save as schema 6. Use Save As to keep an original for older versions.
 
 ## Wedding design assets
 

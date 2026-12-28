@@ -445,7 +445,7 @@ public:
       write(QByteArray::number(off).rightJustified(10, '0') + " 00000 n \n");
     QByteArray infoRef = x4 ? " /Info 5 0 R /ID [<" + fileId + "> <" + fileId +
                                   ">]"
-                            : "";
+                            : QByteArray();
     write("trailer\n<< /Size " + size + " /Root 1 0 R" + infoRef +
           " >>\nstartxref\n" + QByteArray::number(at) + "\n%%EOF\n");
     require(out.flush(), "Cannot flush PDF");
