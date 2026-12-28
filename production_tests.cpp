@@ -51,12 +51,76 @@ int main(int argc, char **argv) {
     require(rejected, "Saddle parity");
     QString profile = "/usr/share/color/icc/ghostscript/default_cmyk.icc";
     if (QFileInfo::exists(profile)) {
+      Element blackHeading;
+      blackHeading.type = 0;
+      blackHeading.rect = QRect(4000, 4000, 80000, 14000);
+      blackHeading.text = "Wedding Story";
+      blackHeading.color = QColor("#000000");
+      blackHeading.points = 18;
+      b.sheets[1].elements.append(blackHeading);
+      Element accentText = blackHeading;
+      accentText.rect = QRect(4000, 22000, 80000, 12000);
+      accentText.text = "Jaipur 2026";
+      accentText.color = QColor("#8c2d3f");
+      accentText.points = 12;
+      b.sheets[1].elements.append(accentText);
+      spec.spineTitle = "AARAV";
       QString dir = "press-" + uid();
       exportPress(b, spec, profile, dir);
       qInfo() << dir;
       require(QFileInfo(dir + "/cover.pdf").size() > 5000, "No cover");
+      QFile jobFile(dir + "/job.json");
+      require(jobFile.open(QIODevice::ReadOnly), "Read job.json");
+      auto job = QJsonDocument::fromJson(jobFile.readAll()).object();
+      require(job["vectorText"].toBool() && job["kOnlyBlack"].toBool(),
+              "Vector/K-only flags recorded in job.json");
+      auto verifyVectorPdf = [](const QString &pdfPath, bool expectKBlack) {
+        QFile pdf(pdfPath);
+        require(pdf.open(QIODevice::ReadOnly), "Open CMYK PDF");
+        QByteArray raw = pdf.readAll();
+        bool foundVector = false, foundKBlack = false;
+        int pos = 0;
+        while ((pos = raw.indexOf("/Filter /FlateDecode /Length ", pos)) >= 0) {
+          int sStart = raw.indexOf("stream\n", pos);
+          if (sStart < 0)
+            break;
+          sStart += 7;
+          int sEnd = raw.indexOf("\nendstream", sStart);
+          if (sEnd < 0)
+            break;
+          QByteArray body = raw.mid(sStart, sEnd - sStart);
+          QByteArray withSize(4, '\0');
+          // Only inspect page content streams (small/medium vs large image stream)
+          if (body.size() < 200000) {
+            int n = int(body.size());
+            for (int guess : {n * 4, n * 12, n * 32, 1024 * 1024}) {
+              withSize[0] = char((guess >> 24) & 0xff);
+              withSize[1] = char((guess >> 16) & 0xff);
+              withSize[2] = char((guess >> 8) & 0xff);
+              withSize[3] = char(guess & 0xff);
+              QByteArray inflated = qUncompress(withSize + body);
+              if (!inflated.isEmpty()) {
+                if (inflated.contains(" m\n") &&
+                    (inflated.contains(" c\n") || inflated.contains(" l\n")) &&
+                    (inflated.contains(" f\n") || inflated.contains(" f*\n")))
+                  foundVector = true;
+                if (inflated.contains("0 0 0 1.0000 k\n"))
+                  foundKBlack = true;
+                break;
+              }
+            }
+          }
+          pos = sEnd + 10;
+        }
+        require(foundVector, "Expected vector glyph paths in " + pdfPath);
+        if (expectKBlack)
+          require(foundKBlack, "Expected pure K-only black in " + pdfPath);
+      };
+      verifyVectorPdf(dir + "/interior.pdf", true);
+      verifyVectorPdf(dir + "/cover.pdf", false);
       spec.kind = Binding::Case;
       exportPress(b, spec, profile, dir + "-case");
+      verifyVectorPdf(dir + "-case/interior.pdf", true);
     }
     return 0;
   } catch (std::exception &e) {

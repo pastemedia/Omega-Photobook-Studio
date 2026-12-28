@@ -21,6 +21,11 @@ struct Asset {
   int stars = 0;
   Pick pick = Pick::Unmarked;
   bool soft = false, duplicate = false;
+  QString sourcePath;
+  qint64 byteSize = 0;
+  qint64 storedSize() const { return !bytes.isEmpty() ? bytes.size() : byteSize; }
+  bool linked() const { return bytes.isEmpty() && !sourcePath.isEmpty(); }
+  QByteArray loadBytes() const;
   bool rejected() const { return pick == Pick::Reject; }
   bool featured() const { return favorite || stars >= 4; }
   bool placeholder() const {
@@ -61,6 +66,18 @@ struct Element {
   QList<QTextLayout::FormatRange> runs;
   int motif=0;
 };
+struct VectorGlyphPath {
+  QPainterPath path;
+  QColor color;
+  QRectF clip;
+  QTransform transform;
+};
+QList<VectorGlyphPath> vectorTextOutlines(const Element &e);
+QList<VectorGlyphPath> vectorSimpleTextOutlines(const QFont &font,
+                                                const QRectF &rect,
+                                                int flags,
+                                                const QString &text,
+                                                const QColor &color);
 QList<QRect> pageGrid(int width, int height, int count, int style);
 struct GridCell {
   QPolygonF corners; // Before gutters, normalized to the chosen layout area.
@@ -207,6 +224,7 @@ struct Book {
     return i == 0 || i == sheets.size() - 1 ? width : width * 2;
   }
   QString add(QString, QByteArray);
+  QString addLinked(QString path);
   QList<Spread> roster(QString) const;
   void draft(int seed);
   Book wedding(const WeddingOptions &) const;
@@ -214,7 +232,8 @@ struct Book {
   void save(QString) const;
   static Book open(QString);
   QStringList check(int ppi = 250) const;
-  void draw(QPainter &, int, bool preview) const;
+  void draw(QPainter &, int, bool preview, bool skipVectorText = false) const;
+  QList<VectorGlyphPath> collectVectorText(int i) const;
   void proof(QString, bool spreads = false) const;
   void lab(QString, int dpi, bool singles = false) const;
 };

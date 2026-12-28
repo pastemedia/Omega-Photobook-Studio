@@ -1,5 +1,6 @@
 #include "culling.h"
 #include "photo_detail.h"
+#include "worker.h"
 #include "workspace_style.h"
 #include <QtWidgets>
 
@@ -56,18 +57,19 @@ QString findings(const PhotoReview &r, const Asset &a) {
 } // namespace
 
 bool photoManager(QWidget *parent, Book &draft) {
-  QProgressDialog scan("Checking sharpness, matches and events…", "Cancel", 0,
-                       2 * draft.order.size(), parent);
-  scan.setWindowModality(Qt::ApplicationModal);
-  scan.setMinimumDuration(300);
-  auto results = reviewPhotos(draft, [&](int i, int) {
-    if (i % 16 == 0)
-      scan.setValue(i);
-    return !scan.wasCanceled();
-  });
-  if (scan.wasCanceled())
-    return false;
-  scan.close();
+  QList<PhotoReview> results;
+  bool ok = runBackground(
+      parent, "Checking sharpness, matches and events…", 2 * draft.order.size(),
+      [&](const std::function<bool(int, int)> &report) {
+        results = reviewPhotos(draft, [&](int i, int total) {
+          return i % 8 == 0 ? report(i, total) : true;
+        });
+      });
+  if (!ok || results.isEmpty() && !draft.order.isEmpty()) {
+    if (!ok)
+      return false;
+    require(!results.isEmpty(), "Import photographs before starting a review.");
+  }
   require(!results.isEmpty(), "Import photographs before starting a review.");
   QDialog d(parent);
   d.setWindowTitle("Photo review");

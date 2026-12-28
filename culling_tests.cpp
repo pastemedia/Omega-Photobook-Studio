@@ -28,10 +28,17 @@ static QImage chart() {
 }
 static void ui(Book &book, bool accept) {
   bool opened = false;
-  QTimer::singleShot(150, [&] {
+  auto timer = new QTimer;
+  int tries = 0;
+  QObject::connect(timer, &QTimer::timeout, [&] {
     auto dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-    if (!dlg)
+    if (!dlg || dlg->objectName() != "photoReview") {
+      if (++tries > 100)
+        timer->stop();
       return;
+    }
+    timer->stop();
+    timer->deleteLater();
     auto table = dlg->findChild<QTableWidget *>();
     if (!table) {
       dlg->reject();
@@ -55,6 +62,7 @@ static void ui(Book &book, bool accept) {
     opened = true;
     dlg->findChild<QPushButton *>("commit")->click();
   });
+  timer->start(50);
   require(photoManager(nullptr, book) == accept && opened, "Review dialog");
 }
 int main(int argc, char **argv) {

@@ -230,7 +230,7 @@ void Book::save(QString path) const {
   qint64 total = 0;
   for (auto &key : order) {
     const auto &a = assets.constFind(key).value();
-    total += a.bytes.size();
+    total += a.storedSize();
     library.append(QJsonObject{{"id", key},
                                {"name", a.name},
                                {"favorite", a.favorite},
@@ -258,8 +258,24 @@ void Book::save(QString path) const {
   Zip z(zip_open(file.toUtf8(), ZIP_CREATE | ZIP_EXCL, nullptr), zip_discard);
   require(bool(z), "Cannot create archive");
   put(z.get(), "manifest.json", json);
-  for (auto it = assets.cbegin(); it != assets.cend(); ++it)
-    put(z.get(), assetPath(it.key()), it->bytes);
+  for (auto it = assets.cbegin(); it != assets.cend(); ++it) {
+    if (it->linked()) {
+      auto diskBytes = it->loadBytes();
+      require(digest(diskBytes) == it.key(),
+              "Linked photo changed or missing: " + it->name);
+      auto src = zip_source_file(z.get(), it->sourcePath.toUtf8(), 0, 0);
+      require(src, "Cannot read linked photo: " + it->name);
+      auto idx = zip_file_add(z.get(), assetPath(it.key()).toUtf8(), src,
+                              ZIP_FL_ENC_UTF_8);
+      if (idx < 0) {
+        zip_source_free(src);
+        throw std::runtime_error("Archive entry failed");
+      }
+      zip_set_file_compression(z.get(), idx, ZIP_CM_STORE, 0);
+    } else {
+      put(z.get(), assetPath(it.key()), it->bytes);
+    }
+  }
   require(zip_close(z.get()) == 0, "Cannot finish archive");
   z.release();
   QFile src(file);

@@ -9,6 +9,7 @@ struct Binding {
   int caliper = 0, block = 0, board = 0, hinge = 0, wrap = 0, bleed = 3000,
       adjust = 0;
   QString spineTitle;
+  bool vectorText = true, kOnlyBlack = true;
   int spine(const Book &) const;
   int coverWidth(const Book &) const;
   QJsonObject report(const Book &) const;

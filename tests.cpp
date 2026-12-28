@@ -126,6 +126,35 @@ int main(int argc, char **argv) {
     lab.lab(tmp.filePath("delivery"), 300);
     require(QFileInfo::exists(tmp.filePath("delivery/manifest.json")),
             "Missing delivery");
+    // Linked-file disk-backed asset test
+    QImage src(600, 400, QImage::Format_RGB32);
+    src.fill(QColor("#226655"));
+    QString linkedPath = tmp.filePath("linked_photo.png");
+    require(src.save(linkedPath, "PNG"), "Save linked fixture");
+    Book linked;
+    linked.width = linked.height = 50000;
+    auto linkedKey = linked.addLinked(linkedPath);
+    require(linked.assets[linkedKey].linked() &&
+                linked.assets[linkedKey].bytes.isEmpty() &&
+                linked.assets[linkedKey].storedSize() > 0,
+            "Linked asset stays disk-backed");
+    linked.sheets[1].frames.append(
+        Frame{linkedKey, {0, 0, 100000, 50000}});
+    QString savedLinked = tmp.filePath("linked.ophoto");
+    linked.save(savedLinked);
+    auto reopened = Book::open(savedLinked);
+    require(reopened.assets.contains(linkedKey) &&
+                !reopened.assets[linkedKey].bytes.isEmpty() &&
+                reopened.assets[linkedKey].pixels == QSize(600, 400),
+            "Linked save embeds full original");
+    QFile::remove(linkedPath);
+    bool missingFailed = false;
+    try {
+      linked.save(tmp.filePath("should_fail.ophoto"));
+    } catch (...) {
+      missingFailed = true;
+    }
+    require(missingFailed, "Missing linked file fails cleanly");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();

@@ -171,6 +171,193 @@ bool drawType(QPainter *p, const Element &e, TextInteraction *editing) {
   return total <= h;
 }
 
+static QList<VectorGlyphPath> extractLayoutOutlines(
+    const QTextLayout &layout, const QPointF &origin, double scale,
+    const QPointF &translate, const QRectF &clip, const QColor &defaultColor,
+    bool defaultUnderline, const QList<QTextLayout::FormatRange> &formats) {
+  QMap<QRgb, QPainterPath> grouped;
+  QMap<QRgb, QColor> colors;
+  auto addPath = [&](const QColor &c, const QPainterPath &gp) {
+    if (gp.isEmpty() || !c.isValid() || c.alpha() == 0)
+      return;
+    QRgb key = c.rgba();
+    grouped[key].addPath(gp);
+    colors[key] = c;
+  };
+  auto runColorAt = [&](int idx) {
+    for (const auto &r : formats)
+      if (idx >= r.start && idx < r.start + r.length &&
+          r.format.hasProperty(QTextFormat::ForegroundBrush))
+        return r.format.foreground().color();
+    return defaultColor;
+  };
+  auto runUnderlineAt = [&](int idx) {
+    for (const auto &r : formats)
+      if (idx >= r.start && idx < r.start + r.length &&
+          r.format.hasProperty(QTextFormat::TextUnderlineStyle))
+        return r.format.fontUnderline();
+    return defaultUnderline;
+  };
+  for (int li = 0; li < layout.lineCount(); ++li) {
+    const QTextLine line = layout.lineAt(li);
+    int lineStart = line.textStart();
+    int lineEnd = lineStart + line.textLength();
+    QList<int> cuts{lineStart, lineEnd};
+    for (const auto &r : formats) {
+      int rs = qBound(lineStart, r.start, lineEnd);
+      int re = qBound(lineStart, r.start + r.length, lineEnd);
+      if (rs < re) {
+        cuts << rs << re;
+      }
+    }
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    for (int si = 0; si + 1 < cuts.size(); ++si) {
+      int segStart = cuts[si];
+      int segLen = cuts[si + 1] - segStart;
+      if (segLen <= 0)
+        continue;
+      const QColor segColor = runColorAt(segStart);
+      const bool segUnderline = runUnderlineAt(segStart);
+      for (const QGlyphRun &gr : line.glyphRuns(segStart, segLen)) {
+        const auto raw = gr.rawFont();
+        const auto ids = gr.glyphIndexes();
+        const auto pos = gr.positions();
+        for (int i = 0; i < ids.size() && i < pos.size(); ++i) {
+          QPainterPath gp = raw.pathForGlyph(ids[i]);
+          gp.translate(pos[i] + origin);
+          addPath(segColor, gp);
+        }
+        if (!ids.isEmpty() && !pos.isEmpty() &&
+            (gr.underline() || segUnderline)) {
+          double thickness = qMax(0.5, raw.lineThickness());
+          double y = line.position().y() + line.ascent() +
+                     raw.underlinePosition() + origin.y();
+          QRectF br = gr.boundingRect();
+          QPainterPath ul;
+          ul.addRect(QRectF(br.left() + origin.x(), y, br.width(), thickness));
+          addPath(segColor, ul);
+        }
+      }
+    }
+  }
+  QTransform xf;
+  xf.translate(translate.x(), translate.y());
+  xf.scale(scale, scale);
+  QList<VectorGlyphPath> out;
+  for (auto it = grouped.cbegin(); it != grouped.cend(); ++it)
+    out.append({it.value(), colors[it.key()], clip, xf});
+  return out;
+}
+
+QList<VectorGlyphPath> vectorTextOutlines(const Element &e) {
+  if (e.text.isEmpty() || !e.color.isValid())
+    return {};
+  auto &a = e.font;
+  QFont f(a.family.isEmpty() ? (e.type == 0 ? "Georgia" : "Segoe UI")
+                             : a.family);
+  double largest = e.points;
+  bool finer = false;
+  for (auto &run : e.runs) {
+    double pt = run.format.fontPointSize();
+    largest = qMax(largest, pt);
+    finer |=
+        pt > 0 && (pt != std::floor(pt) || e.points != std::floor(e.points));
+  }
+  const int em = qBound(1, int(4096 * e.points / largest), finer ? 1024 : 128);
+  f.setPixelSize(em);
+  f.setWeight(QFont::Weight(a.weight ? a.weight : (e.type == 0 ? 700 : 400)));
+  f.setItalic(a.italic);
+  f.setUnderline(a.underline);
+  f.setLetterSpacing(QFont::AbsoluteSpacing, double(em) * a.tracking / 1000);
+  double k = e.points * 25400. / 72 / em, w = e.rect.width() / k,
+         h = e.rect.height() / k;
+  QString str = e.text;
+  str.replace('\n', QChar::LineSeparator);
+  QTextLayout text(str, f);
+  QTextOption option;
+  option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+  option.setAlignment(QList<Qt::Alignment>{Qt::AlignLeft, Qt::AlignHCenter,
+                                           Qt::AlignRight, Qt::AlignJustify}
+                          .at(a.align));
+  text.setTextOption(option);
+  auto formats = e.runs;
+  for (auto &run : formats) {
+    double pt = run.format.fontPointSize();
+    if (pt > 0) {
+      run.format.clearProperty(QTextFormat::FontPointSize);
+      run.format.setProperty(QTextFormat::FontPixelSize,
+                             qBound(1, qRound(em * pt / e.points), 4096));
+    }
+  }
+  text.setFormats(formats);
+  text.beginLayout();
+  double y = 0, total = 0;
+  while (true) {
+    auto l = text.createLine();
+    if (!l.isValid())
+      break;
+    l.setLineWidth(w);
+    l.setPosition({0, y});
+    total = y + l.height();
+    y += l.height() * a.leading / 100.;
+    if (y > h + 2 * em)
+      break;
+  }
+  text.endLayout();
+  QPointF origin(0, qMax(0., h - total) * a.vertical / 2);
+  return extractLayoutOutlines(text, origin, k, e.rect.topLeft(), QRectF(e.rect),
+                               e.color, a.underline, formats);
+}
+
+QList<VectorGlyphPath> vectorSimpleTextOutlines(const QFont &font,
+                                                const QRectF &rect,
+                                                int flags,
+                                                const QString &text,
+                                                const QColor &color) {
+  if (text.isEmpty() || !rect.isValid() || !color.isValid())
+    return {};
+  double px = font.pixelSize() > 0 ? font.pixelSize()
+                                   : font.pointSizeF() * 96.0 / 72.0;
+  if (px <= 0)
+    return {};
+  const double em = 128.0;
+  double k = px / em;
+  QFont f = font;
+  f.setPixelSize(int(em));
+  QString str = text;
+  str.replace('\n', QChar::LineSeparator);
+  QTextLayout layout(str, f);
+  QTextOption option;
+  option.setAlignment(Qt::Alignment(flags & Qt::AlignHorizontal_Mask));
+  option.setWrapMode((flags & Qt::TextWordWrap) ? QTextOption::WordWrap
+                                                : QTextOption::NoWrap);
+  layout.setTextOption(option);
+  double w = rect.width() / k, h = rect.height() / k;
+  layout.beginLayout();
+  double y = 0, total = 0;
+  while (true) {
+    auto line = layout.createLine();
+    if (!line.isValid())
+      break;
+    line.setLineWidth(w);
+    line.setPosition({0, y});
+    total = y + line.height();
+    y += line.height();
+    if (flags & Qt::TextSingleLine)
+      break;
+  }
+  layout.endLayout();
+  double vAlign = 0;
+  if (flags & Qt::AlignVCenter)
+    vAlign = 0.5;
+  else if (flags & Qt::AlignBottom)
+    vAlign = 1.0;
+  QPointF origin(0, qMax(0.0, h - total) * vAlign);
+  return extractLayoutOutlines(layout, origin, k, rect.topLeft(), rect, color,
+                               font.underline(), {});
+}
+
 QRect folderBounds(const Spread &s, int folder) {
   QRectF box;
   for (int id : s.stack()) {

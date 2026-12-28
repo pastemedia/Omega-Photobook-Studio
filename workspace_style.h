@@ -28,6 +28,8 @@ inline QString studioStyle(bool dark) {
  QToolBar::separator{background:#405360;width:1px;margin:5px 2px}
  QToolBar QToolButton{color:#f1f6f7;padding:5px 6px;border-radius:6px}
  QToolBar QToolButton:hover,QToolBar QToolButton:checked{background:#355267}
+ QToolBar QToolButton#qt_toolbar_ext_button{min-width:24px;border:none;background:transparent;padding:0;margin-left:2px}
+ QToolBar QToolButton#qt_toolbar_ext_button:hover{background:transparent}
  QLabel#brand{color:#86edd1;font-weight:800;letter-spacing:1.2px;padding:0 10px}
  QWidget#strip {background:BASE;border-bottom:1px solid LINE}
  QWidget#strip QTabBar::tab {background:BASE;color:INK;padding:9px 14px;border-right:1px solid LINE}

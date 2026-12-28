@@ -189,7 +189,7 @@ QList<PhotoReview> reviewPhotos(const Book &book,
     r.protectedPhoto =
         a.featured() || used.contains(id) || a.pick == Pick::Keep;
     r.event = a.event.isEmpty() ? eventFromPath(a.name) : a.event;
-    auto date = captureTime(a.bytes);
+    auto date = captureTime(a.loadBytes());
     if (date.isValid())
       dated.append({date, i});
     features << measure(a, r);

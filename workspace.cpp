@@ -16,7 +16,8 @@ void importPhotosFromClip(Book &book, const ArtworkClip &clip) {
   for (auto it = clip.photos.cbegin(); it != clip.photos.cend(); ++it) {
     if (book.assets.contains(it.key()))
       continue;
-    require(book.add(it->name, it->bytes) == it.key(),
+    require((it->linked() ? book.addLinked(it->sourcePath)
+                          : book.add(it->name, it->bytes)) == it.key(),
             "Invalid photo in clipboard.");
     book.assets[it.key()] = it.value();
   }

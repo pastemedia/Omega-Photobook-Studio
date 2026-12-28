@@ -53,7 +53,9 @@ QJsonObject Binding::report(const Book &b) const {
       {"bleed", bleed},
       {"spineStart", wrap + b.width + hinge},
       {"frontStart", wrap + b.width + 2 * hinge + s},
-      {"dpi", 300}};
+      {"dpi", 300},
+      {"vectorText", vectorText},
+      {"kOnlyBlack", kOnlyBlack}};
 }
 namespace {
 struct Conversion {
@@ -80,9 +82,90 @@ struct Conversion {
   }
 };
 QByteArray num(int n) { return QByteArray::number(n); }
+QByteArray flt(double v, int prec = 4) { return QByteArray::number(v, 'f', prec); }
 QByteArray pt(int um) { return QByteArray::number(um * 72. / 25400, 'f', 5); }
-// One color-managed image per page. No PDF/X claim. Stream compressed
-// page objects in order and only retain their offsets for the xref.
+bool isNeutralBlack(QColor c) {
+  int mx = qMax(c.red(), qMax(c.green(), c.blue()));
+  int mn = qMin(c.red(), qMin(c.green(), c.blue()));
+  return c.alpha() == 255 && mx <= 64 && (mx - mn) <= 14;
+}
+QByteArray cmykFillOp(QColor c, const Conversion &conv, bool kOnlyBlack) {
+  if (kOnlyBlack && isNeutralBlack(c)) {
+    int mx = qMax(c.red(), qMax(c.green(), c.blue()));
+    double k = mx <= 15
+                   ? 1.0
+                   : qBound(0.0,
+                            1.0 - (0.299 * c.red() + 0.587 * c.green() +
+                                   0.114 * c.blue()) /
+                                      255.0,
+                            1.0);
+    return "0 0 0 " + flt(k) + " k\n";
+  }
+  unsigned char rgb[3] = {uchar(c.red()), uchar(c.green()), uchar(c.blue())};
+  unsigned char cmyk[4] = {};
+  cmsDoTransform(conv.transform.get(), rgb, cmyk, 1);
+  return flt(cmyk[0] / 255.0) + " " + flt(cmyk[1] / 255.0) + " " +
+         flt(cmyk[2] / 255.0) + " " + flt(cmyk[3] / 255.0) + " k\n";
+}
+QByteArray pdfPoint(QPointF p, double pageHeightPt) {
+  return flt(p.x(), 3) + " " + flt(pageHeightPt - p.y(), 3);
+}
+void appendVectorOverlay(QByteArray &stream,
+                         const QList<VectorGlyphPath> &glyphs,
+                         const QRectF &pageClipPt, double pageHeightPt,
+                         const Conversion &conv, bool kOnlyBlack) {
+  if (glyphs.isEmpty())
+    return;
+  stream += "q\n";
+  stream += flt(pageClipPt.x(), 3) + " " +
+            flt(pageHeightPt - pageClipPt.bottom(), 3) + " " +
+            flt(pageClipPt.width(), 3) + " " + flt(pageClipPt.height(), 3) +
+            " re W n\n";
+  for (const auto &vg : glyphs) {
+    if (vg.path.isEmpty() || !vg.color.isValid())
+      continue;
+    QTransform umToPt;
+    umToPt.scale(72.0 / 25400.0, 72.0 / 25400.0);
+    QTransform full = vg.transform * umToPt;
+    QPainterPath mapped = full.map(vg.path);
+    if (mapped.isEmpty())
+      continue;
+    stream += "q\n";
+    if (vg.clip.isValid()) {
+      QPolygonF clipPoly = umToPt.map(vg.clip);
+      if (clipPoly.size() >= 3) {
+        stream += pdfPoint(clipPoly[0], pageHeightPt) + " m ";
+        for (int i = 1; i < clipPoly.size(); ++i)
+          stream += pdfPoint(clipPoly[i], pageHeightPt) + " l ";
+        stream += "h W n\n";
+      }
+    }
+    stream += cmykFillOp(vg.color, conv, kOnlyBlack);
+    for (int i = 0; i < mapped.elementCount(); ++i) {
+      auto el = mapped.elementAt(i);
+      if (el.type == QPainterPath::MoveToElement) {
+        if (i > 0)
+          stream += "h\n";
+        stream += pdfPoint(el, pageHeightPt) + " m\n";
+      } else if (el.type == QPainterPath::LineToElement) {
+        stream += pdfPoint(el, pageHeightPt) + " l\n";
+      } else if (el.type == QPainterPath::CurveToElement &&
+                 i + 2 < mapped.elementCount()) {
+        auto c1 = el;
+        auto c2 = mapped.elementAt(i + 1);
+        auto end = mapped.elementAt(i + 2);
+        stream += pdfPoint(c1, pageHeightPt) + " " +
+                  pdfPoint(c2, pageHeightPt) + " " +
+                  pdfPoint(end, pageHeightPt) + " c\n";
+        i += 2;
+      }
+    }
+    stream += mapped.fillRule() == Qt::WindingFill ? "h f\nQ\n" : "h f*\nQ\n";
+  }
+  stream += "Q\n";
+}
+// Color-managed raster background + optional vector text outlines (K-only black).
+// Stream compressed page objects in order and only retain offsets for xref.
 class Pdf {
   QFile out;
   QList<qint64> offsets;
@@ -113,15 +196,28 @@ public:
     stream("/N 4 /Alternate /DeviceCMYK", c.bytes);
   }
   void page(QImage &rgb, int width, int height, int bleed,
-            const Conversion &c) {
+            const Conversion &c, const QList<VectorGlyphPath> &overlay,
+            bool kOnlyBlack) {
     int id = offsets.size() + 1;
     auto w = pt(width + 2 * bleed), h = pt(height + 2 * bleed), m = pt(bleed);
+    double hPt = (height + 2 * bleed) * 72.0 / 25400.0;
+    QRectF clipPt(bleed * 72.0 / 25400.0, bleed * 72.0 / 25400.0,
+                  width * 72.0 / 25400.0, height * 72.0 / 25400.0);
     QByteArray box = "[0 0 " + w + " " + h + "]";
     object("<< /Type /Page /Parent 2 0 R /MediaBox " + box + " /BleedBox " +
            box + " /TrimBox [" + m + " " + m + " " + pt(width + bleed) + " " +
            pt(height + bleed) + "] /Resources << /XObject << /Im " +
            num(id + 2) + " 0 R >> >> /Contents " + num(id + 1) + " 0 R >>");
-    stream("", "q " + w + " 0 0 " + h + " 0 0 cm /Im Do Q");
+    QByteArray content = "q " + w + " 0 0 " + h + " 0 0 cm /Im Do Q\n";
+    if (!overlay.isEmpty()) {
+      appendVectorOverlay(content, overlay, clipPt, hPt, c, kOnlyBlack);
+      auto zcontent = qCompress(content, 3);
+      require(zcontent.size() > 4, "Content compression failed");
+      zcontent.remove(0, 4);
+      stream("/Filter /FlateDecode", zcontent);
+    } else {
+      stream("", content);
+    }
     QByteArray ink(rgb.width() * rgb.height() * 4, Qt::Uninitialized);
     for (int y = 0; y < rgb.height(); y++)
       cmsDoTransform(c.transform.get(), rgb.constScanLine(y),
@@ -175,22 +271,48 @@ void exportPress(const Book &b, const Binding &spec, QString icc, QString dir,
     QImage rgb(nx, ny, QImage::Format_RGB888);
     require(!rgb.isNull(), "Insufficient memory");
     rgb.fill(Qt::white);
+    QList<VectorGlyphPath> overlay;
+    auto addOffset = [&](QList<VectorGlyphPath> items, const QTransform &xf,
+                         const QRectF &clip) {
+      for (auto &vg : items) {
+        vg.transform = vg.transform * xf;
+        vg.clip = clip.isValid() ? (xf.mapRect(vg.clip) & clip) : xf.mapRect(vg.clip);
+        overlay.append(vg);
+      }
+    };
     QPainter p(&rgb);
     p.scale(double(nx) / (w + 2 * bleed), double(ny) / (h + 2 * bleed));
     p.translate(bleed, bleed);
     if (k) {
       int i = pairs ? k : 1 + (k - 1) / 2;
-      p.translate(!pairs && k % 2 == 0 ? -b.width : 0, 0);
-      b.draw(p, i, false);
+      int xOff = !pairs && k % 2 == 0 ? -b.width : 0;
+      p.translate(xOff, 0);
+      b.draw(p, i, false, spec.vectorText);
+      if (spec.vectorText) {
+        QTransform xf;
+        xf.translate(bleed + xOff, bleed);
+        addOffset(b.collectVectorText(i), xf, QRectF(bleed, bleed, w, h));
+      }
     } else {
       auto theme = themes().at(b.sheets.first().theme);
       p.fillRect(QRect(0, 0, w, h), QColor(theme.paper));
       p.save();
       p.translate(wrap, wrap);
-      b.draw(p, b.sheets.size() - 1, false);
-      p.translate(b.width + spine + 2 * spec.hinge, 0);
-      b.draw(p, 0, false);
+      b.draw(p, b.sheets.size() - 1, false, spec.vectorText);
+      int frontX = b.width + spine + 2 * spec.hinge;
+      p.translate(frontX, 0);
+      b.draw(p, 0, false, spec.vectorText);
       p.restore();
+      if (spec.vectorText) {
+        QTransform backXf;
+        backXf.translate(bleed + wrap, bleed + wrap);
+        addOffset(b.collectVectorText(b.sheets.size() - 1), backXf,
+                  QRectF(bleed + wrap, bleed + wrap, b.width, b.height));
+        QTransform frontXf;
+        frontXf.translate(bleed + wrap + frontX, bleed + wrap);
+        addOffset(b.collectVectorText(0), frontXf,
+                  QRectF(bleed + wrap + frontX, bleed + wrap, b.width, b.height));
+      }
       if (!spec.spineTitle.isEmpty()) {
         p.translate(w / 2, h / 2);
         p.rotate(90);
@@ -201,8 +323,21 @@ void exportPress(const Book &b, const Binding &spec, QString icc, QString dir,
         require(QFontMetricsF(font).horizontalAdvance(spec.spineTitle) <
                     b.height - 10000,
                 "Spine title is too long");
-        p.drawText(QRect(-b.height / 2, -spine / 2, b.height, spine),
-                   Qt::AlignCenter, spec.spineTitle);
+        QRect spineRect(-b.height / 2, -spine / 2, b.height, spine);
+        if (spec.vectorText) {
+          QTransform spineXf;
+          spineXf.translate(bleed + w / 2.0, bleed + h / 2.0);
+          spineXf.rotate(90);
+          for (auto &vg : vectorSimpleTextOutlines(
+                   font, spineRect, Qt::AlignCenter | Qt::TextSingleLine,
+                   spec.spineTitle, QColor(theme.ink))) {
+            vg.transform = vg.transform * spineXf;
+            vg.clip = QRectF(bleed, bleed, w, h);
+            overlay.append(vg);
+          }
+        } else {
+          p.drawText(spineRect, Qt::AlignCenter, spec.spineTitle);
+        }
       }
     }
     p.end();
@@ -219,7 +354,7 @@ void exportPress(const Book &b, const Binding &spec, QString icc, QString dir,
       memcpy(rgb.scanLine(y), rgb.constScanLine(gap), nx * 3);
       memcpy(rgb.scanLine(ny - y - 1), rgb.constScanLine(ny - gap - 1), nx * 3);
     }
-    (k ? inside : cover).page(rgb, w, h, bleed, c);
+    (k ? inside : cover).page(rgb, w, h, bleed, c, overlay, spec.kOnlyBlack);
   }
   cover.finish();
   inside.finish();

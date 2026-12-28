@@ -30,12 +30,38 @@ static QImage decode(QByteArray data, int bound, QSize *original = nullptr) {
     img.convertToColorSpace(QColorSpace::SRgb);
   return img;
 }
+static QImage cachedDecode(const Asset &a, const QString &cacheKey, int bound) {
+  static QMutex mutex;
+  static QCache<QString, QImage> cache(131072); // 128 MiB in KiB
+  QString fullKey = cacheKey + ":" + QString::number(bound);
+  {
+    QMutexLocker lock(&mutex);
+    if (auto *hit = cache.object(fullKey))
+      return *hit;
+  }
+  QImage decoded = decode(a.loadBytes(), bound);
+  int cost = qMax(1, int(decoded.sizeInBytes() / 1024));
+  if (cost <= cache.maxCost()) {
+    QMutexLocker lock(&mutex);
+    cache.insert(fullKey, new QImage(decoded), cost);
+  }
+  return decoded;
+}
+QByteArray Asset::loadBytes() const {
+  if (!bytes.isEmpty() || sourcePath.isEmpty())
+    return bytes;
+  QFile f(sourcePath);
+  require(f.open(QIODevice::ReadOnly) && f.size() <= 128 * 1024 * 1024,
+          "Linked photo unavailable: " + name);
+  return f.readAll();
+}
 QImage photoDetail(const Asset &a, int longEdge) {
   if (longEdge <= qMax(a.proxy.width(), a.proxy.height()) ||
       a.proxy.size() == a.pixels || a.placeholder())
     return a.proxy;
   try {
-    return decode(a.bytes, qBound(384, longEdge, 2560));
+    QString key = a.linked() ? a.sourcePath : a.name + QString::number(a.storedSize());
+    return cachedDecode(a, key, qBound(384, longEdge, 2560));
   } catch (const std::exception &) {
     return a.proxy;
   }
@@ -47,12 +73,36 @@ QString Book::add(QString name, QByteArray data) {
     return key;
   qint64 payload = data.size();
   for (const auto &a : std::as_const(assets))
-    payload += a.bytes.size();
+    payload += a.storedSize();
   require(payload <= 1008LL * 1024 * 1024 && order.size() < 10000,
           "Portable album capacity exceeded");
   QSize original;
   auto proxy = decode(data, 384, &original);
-  assets.insert(key, {QFileInfo(name).fileName(), data, original, proxy});
+  Asset asset{QFileInfo(name).fileName(), data, original, proxy};
+  asset.byteSize = data.size();
+  assets.insert(key, asset);
+  order << key;
+  return key;
+}
+QString Book::addLinked(QString path) {
+  QFile f(path);
+  require(f.open(QIODevice::ReadOnly) && f.size() <= 128 * 1024 * 1024,
+          "Image inaccessible or exceeds 128 MiB");
+  QByteArray data = f.readAll();
+  auto key = digest(data);
+  if (assets.contains(key))
+    return key;
+  qint64 payload = data.size();
+  for (const auto &a : std::as_const(assets))
+    payload += a.storedSize();
+  require(payload <= 1008LL * 1024 * 1024 && order.size() < 10000,
+          "Portable album capacity exceeded");
+  QSize original;
+  auto proxy = decode(data, 384, &original);
+  Asset asset{QFileInfo(path).fileName(), {}, original, proxy};
+  asset.sourcePath = QFileInfo(path).absoluteFilePath();
+  asset.byteSize = data.size();
+  assets.insert(key, asset);
   order << key;
   return key;
 }
@@ -310,7 +360,38 @@ static void composite(bool preview, QPainter &out, QRect rect, Fade fade,
   out.drawImage(rect, layer);
 }
 
-void Book::draw(QPainter &p, int i, bool preview) const {
+static bool textOpaque(Fade f) { return !f.mode && f.start >= 100; }
+
+static bool isOccluded(const Spread &s, int key, const QRectF &bounds) {
+  auto order = s.stack();
+  int idx = order.indexOf(key);
+  if (idx < 0)
+    return true;
+  for (int j = idx + 1; j < order.size(); ++j) {
+    int other = order[j];
+    const auto &ol = s.layer(other);
+    if (s.hidden(ol))
+      continue;
+    if (other == 0) {
+      if (!s.title.isEmpty() || !s.subtitle.isEmpty())
+        return true;
+      continue;
+    }
+    auto ob = rotation(s.bounds(other), ol.angle, ol.shear)
+                  .mapRect(QRectF(s.bounds(other)));
+    if (ob.intersects(bounds))
+      return true;
+  }
+  return false;
+}
+
+static bool textEligible(const Spread &s, int key, Fade fade,
+                         const QRectF &bounds) {
+  return !s.border.style && textOpaque(fade) && bounds.isValid() &&
+         !isOccluded(s, key, bounds);
+}
+
+void Book::draw(QPainter &p, int i, bool preview, bool skipVectorText) const {
   p.save();
   p.setRenderHint(QPainter::SmoothPixmapTransform);
   const auto &style = themes().at(sheets[i].theme);
@@ -327,18 +408,20 @@ void Book::draw(QPainter &p, int i, bool preview) const {
       (!s.border.style || s.layout == "Keepsake"))
     weddingPaper(p, s.theme, width, height, span(i) > width,
                  s.layout == "Keepsake", !s.border.style);
-  auto label = [&](QPainter &p, QRect r, QString str, int size) {
+  auto label = [&](QPainter &p, QRect r, QString str, int size, bool drawText) {
     if (str.isEmpty())
       return;
     p.save();
     QColor paper(style.paper);
     paper.setAlpha(235);
     p.fillRect(r, paper);
-    p.setPen(QColor(style.ink));
-    QFont font(style.font);
-    font.setPixelSize(size);
-    p.setFont(font);
-    p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap, str);
+    if (drawText) {
+      p.setPen(QColor(style.ink));
+      QFont font(style.font);
+      font.setPixelSize(size);
+      p.setFont(font);
+      p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap, str);
+    }
     p.restore();
   };
   p.setClipRect(QRect(0, 0, span(i), height), Qt::IntersectClip);
@@ -354,7 +437,7 @@ void Book::draw(QPainter &p, int i, bool preview) const {
       composite(preview, p, f.rect, f.fade, [&](QPainter &p) {
         auto &a = assets.constFind(f.asset).value();
         bool illustrated = s.theme >= firstIndianTheme && a.placeholder();
-        auto im = preview || illustrated ? a.proxy : decode(a.bytes, 0);
+        auto im = preview || illustrated ? a.proxy : cachedDecode(a, f.asset, 0);
         double scale = scaleFor(f, a.pixels);
         double w = f.rect.width() / scale / a.pixels.width() * im.width(),
                h = f.rect.height() / scale / a.pixels.height() * im.height();
@@ -397,8 +480,14 @@ void Book::draw(QPainter &p, int i, bool preview) const {
           drawDecor(p, f.rect, Art::Trim, f.trim,
                     path.isEmpty() ? f.outline() : path.toFillPolygon());
         int cap = f.rect.height() / 6;
-        label(p, {f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(), cap},
-              f.caption, qMin(cap / 2, height / 45));
+        QRect capRect(f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(),
+                      cap);
+        QRectF capBounds =
+            rotation(f.rect, layer.angle, layer.shear).mapRect(QRectF(capRect));
+        bool vecCap =
+            skipVectorText && f.mask.isEmpty() && path.isEmpty() &&
+            textEligible(s, key, f.fade, capBounds);
+        label(p, capRect, f.caption, qMin(cap / 2, height / 45), !vecCap);
       });
     } else if (!key)
       composite(
@@ -435,6 +524,10 @@ void Book::draw(QPainter &p, int i, bool preview) const {
                                 int center, QColor color, bool italic) {
                   if (str.isEmpty())
                     return;
+                  QRect tr(cx - width / 2, center - size, width, 2 * size);
+                  if (skipVectorText &&
+                      textEligible(s, 0, s.titleFade, QRectF(tr)))
+                    return;
                   QFont f(family);
                   f.setItalic(italic);
                   f.setPixelSize(size);
@@ -443,9 +536,7 @@ void Book::draw(QPainter &p, int i, bool preview) const {
                     f.setPixelSize(qMax(1, int(size * .86 * width / length)));
                   p.setFont(f);
                   p.setPen(color);
-                  p.drawText(
-                      QRect(cx - width / 2, center - size, width, 2 * size),
-                      Qt::AlignCenter | Qt::TextSingleLine, str);
+                  p.drawText(tr, Qt::AlignCenter | Qt::TextSingleLine, str);
                 };
                 line(s.title, style.font, unit / 18,
                      cy - (s.subtitle.isEmpty() ? 0 : unit / 100),
@@ -456,13 +547,23 @@ void Book::draw(QPainter &p, int i, bool preview) const {
               return;
             }
             int band = height / 7;
-            label(p,
-                  {0, s.frames.empty() ? (height - band) / 2 : height - band,
-                   span(i), band},
-                  s.title, height / 20);
+            QRect tr(0, s.frames.empty() ? (height - band) / 2 : height - band,
+                     span(i), band);
+            bool vecTitle =
+                skipVectorText && textEligible(s, 0, s.titleFade, QRectF(tr));
+            label(p, tr, s.title, height / 20, !vecTitle);
           });
     else {
       const auto &e = s.elements[-key - 1];
+      bool vecElem =
+          skipVectorText && e.type < 3 &&
+          textEligible(s, key, e.fade,
+                       rotation(e.rect, layer.angle, layer.shear)
+                           .mapRect(QRectF(e.rect)));
+      if (vecElem) {
+        p.restore();
+        continue;
+      }
       composite(preview, p, e.rect, e.fade, [&](QPainter &p) {
         p.setRenderHint(QPainter::Antialiasing);
         p.setClipRect(e.rect, Qt::IntersectClip);
@@ -492,6 +593,97 @@ void Book::draw(QPainter &p, int i, bool preview) const {
   }
   surface(Art::Border, s.border);
   p.restore();
+}
+
+QList<VectorGlyphPath> Book::collectVectorText(int i) const {
+  QList<VectorGlyphPath> result;
+  const auto &s = sheets[i];
+  const auto &style = themes().at(s.theme);
+  QRectF sheetClip(0, 0, span(i), height);
+  for (int key : s.stack()) {
+    const Layer &layer = s.layer(key);
+    if (s.hidden(layer))
+      continue;
+    if (key > 0) {
+      const auto &f = s.frames[key - 1];
+      if (f.caption.isEmpty() || !f.mask.isEmpty() ||
+          !mount(s.layout, f.rect).isEmpty())
+        continue;
+      int cap = f.rect.height() / 6;
+      QRectF capRect(f.rect.x(), f.rect.bottom() + 1 - cap, f.rect.width(),
+                     cap);
+      QTransform rot = rotation(f.rect, layer.angle, layer.shear);
+      if (!textEligible(s, key, f.fade, rot.mapRect(capRect)))
+        continue;
+      QFont font(style.font);
+      font.setPixelSize(qMin(cap / 2, height / 45));
+      for (auto &vg : vectorSimpleTextOutlines(
+               font, capRect, Qt::AlignCenter | Qt::TextWordWrap, f.caption,
+               QColor(style.ink))) {
+        vg.transform = vg.transform * rot;
+        vg.clip &= sheetClip;
+        result.append(vg);
+      }
+    } else if (!key) {
+      if (s.theme) {
+        const int unit = qMin(height, width);
+        bool facing = span(i) > width;
+        bool side = facing && s.frames.size() == 1 &&
+                    (s.frames[0].rect.right() < width ||
+                     s.frames[0].rect.left() >= width);
+        int cx = facing && (!side || s.frames[0].rect.x() < width)
+                     ? 3 * width / 2
+                     : width / 2;
+        int cy = side || s.frames.empty() ? height / 2 : height - height / 12;
+        auto emitLine = [&](QString str, QString family, int size, int center,
+                            QColor color, bool italic) {
+          if (str.isEmpty())
+            return;
+          QRectF tr(cx - width / 2, center - size, width, 2 * size);
+          if (!textEligible(s, 0, s.titleFade, tr))
+            return;
+          QFont f(family);
+          f.setItalic(italic);
+          f.setPixelSize(size);
+          double length = QFontMetricsF(f).horizontalAdvance(str);
+          if (length > .86 * width)
+            f.setPixelSize(qMax(1, int(size * .86 * width / length)));
+          for (auto &vg : vectorSimpleTextOutlines(
+                   f, tr, Qt::AlignCenter | Qt::TextSingleLine, str, color))
+            result.append(vg);
+        };
+        emitLine(s.title, style.font, unit / 18,
+                 cy - (s.subtitle.isEmpty() ? 0 : unit / 100),
+                 QColor(style.ink), s.theme == 3);
+        emitLine(s.subtitle, "Segoe UI", unit / 42, cy + unit / 23,
+                 QColor(style.ink), false);
+      } else if (!s.title.isEmpty()) {
+        int band = height / 7;
+        QRectF tr(0, s.frames.empty() ? (height - band) / 2 : height - band,
+                  span(i), band);
+        if (textEligible(s, 0, s.titleFade, tr)) {
+          QFont font(style.font);
+          font.setPixelSize(height / 20);
+          for (auto &vg : vectorSimpleTextOutlines(
+                   font, tr, Qt::AlignCenter | Qt::TextWordWrap, s.title,
+                   QColor(style.ink)))
+            result.append(vg);
+        }
+      }
+    } else {
+      const auto &e = s.elements[-key - 1];
+      if (e.type >= 3 || e.text.isEmpty())
+        continue;
+      QTransform rot = rotation(e.rect, layer.angle, layer.shear);
+      if (!textEligible(s, key, e.fade, rot.mapRect(QRectF(e.rect))))
+        continue;
+      for (auto &vg : vectorTextOutlines(e)) {
+        vg.transform = vg.transform * rot;
+        result.append(vg);
+      }
+    }
+  }
+  return result;
 }
 void Book::proof(QString path, bool spreads) const {
   check();

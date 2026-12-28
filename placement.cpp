@@ -154,7 +154,8 @@ static void importOriginal(Book &target, const Book &source,
   if (target.assets.contains(key))
     return;
   const auto &asset = source.assets.constFind(key).value();
-  require(target.add(asset.name, asset.bytes) == key,
+  require((asset.linked() ? target.addLinked(asset.sourcePath)
+                          : target.add(asset.name, asset.bytes)) == key,
           "Photo data does not match this album.");
   target.assets[key] = asset;
 }
