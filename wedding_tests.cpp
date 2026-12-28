@@ -143,6 +143,11 @@ int main(int argc, char **argv) {
                 restored.assets[b.order[0]].favorite &&
                 restored.assets[b.order[0]].event == "Ceremony",
             "Style round trip");
+    WeddingOptions pf;
+    pf.protectFaces = true;
+    auto pfDraft = b.wedding(pf);
+    require(pfDraft.sheets.size() == draft.sheets.size(),
+            "Face-protected wedding draft determinism");
     restored.proof("wedding.pdf");
     review(b, true);
     review(b, false);

@@ -1,5 +1,6 @@
 #include "tools_ui.h"
 #include "grid_preview.h"
+#include "lab_presets.h"
 #include "masonry.h"
 #include "workspace_style.h"
 #include <QtWidgets>
@@ -25,7 +26,7 @@ bool setupPage(QWidget *parent, Book &b, bool fresh) {
   QDialog d(parent);
   d.setWindowTitle(fresh ? "New album" : "Grid, guides & units");
   QFormLayout form(&d);
-  QComboBox unit, preset;
+  QComboBox unit, preset, labPreset;
   unit.addItems(units);
   unit.setCurrentIndex(b.unit);
   form.addRow("Display units", &unit);
@@ -39,11 +40,21 @@ bool setupPage(QWidget *parent, Book &b, bool fresh) {
                    "A5 portrait", "8 × 8 in", "10 × 10 in", "12 × 12 in",
                    "12 × 8 in", "8 × 12 in", "US Letter", "Custom"});
   form.addRow("Page preset", &preset);
+  labPreset.addItem("Custom / Generic");
+  for (const auto &lp : labPresets())
+    labPreset.addItem(lp.name);
+  form.addRow("Print lab preset", &labPreset);
+  QLabel labInfo;
+  labInfo.setWordWrap(true);
+  labInfo.setStyleSheet("font-size:11px;color:#5f7480;padding:0;");
+  labInfo.hide();
+  form.addRow(&labInfo);
   form.addRow("Page width", w);
   form.addRow("Page height", h);
   if (!fresh) {
     preset.setCurrentIndex(sizes.size());
     preset.setEnabled(false);
+    labPreset.setEnabled(false);
     w->setEnabled(false);
     h->setEnabled(false);
   }
@@ -75,10 +86,28 @@ bool setupPage(QWidget *parent, Book &b, bool fresh) {
   });
   QObject::connect(&preset, &QComboBox::currentIndexChanged, &d, [&](int k) {
     if (k < sizes.size()) {
+      QSignalBlocker block(labPreset);
+      labPreset.setCurrentIndex(0);
+      labInfo.hide();
       w->setValue(sizes[k].width() / factor(u));
       h->setValue(sizes[k].height() / factor(u));
     }
   });
+  QObject::connect(&labPreset, &QComboBox::currentIndexChanged, &d,
+                   [&](int idx) {
+                     if (idx <= 0 || idx > labPresets().size()) {
+                       labInfo.hide();
+                       return;
+                     }
+                     const auto &lp = labPresets().at(idx - 1);
+                     QSignalBlocker block(preset);
+                     preset.setCurrentIndex(sizes.size());
+                     w->setValue(lp.widthUm / factor(u));
+                     h->setValue(lp.heightUm / factor(u));
+                     margin->setValue(lp.marginUm / factor(u));
+                     labInfo.setText(lp.summary());
+                     labInfo.show();
+                   });
   for (auto n : {w, h})
     QObject::connect(n, &QDoubleSpinBox::editingFinished, &d, [&, n] {
       if (n->isEnabled() && preset.currentIndex() < sizes.size() &&
@@ -900,6 +929,72 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
     QObject::connect(&color, &QPushButton::clicked, &d, update);
     update();
   }
+  QComboBox spotFinishCombo;
+  spotFinishCombo.addItems({"Standard CMYK", "Gold Foil (spot)",
+                            "Silver Foil (spot)", "Spot UV Varnish (spot)"});
+  if (object) {
+    spotFinishCombo.setCurrentIndex(qBound(0, e.spotFinish, 3));
+    form.addRow("Press finish", &spotFinishCombo);
+  }
+  ToneAdjust toneDraft = photo ? s.frames[frame].tone : ToneAdjust{};
+  QDoubleSpinBox expSpin;
+  QSpinBox contrastSpin, warmthSpin, satSpin;
+  QCheckBox monoCheck("Black && white");
+  QLabel tonePreview;
+  if (photo) {
+    auto panel = new QGroupBox("Photo tone (non-destructive)");
+    auto options = new QFormLayout(panel);
+    columns.addWidget(panel);
+    expSpin.setRange(-2.0, 2.0);
+    expSpin.setSingleStep(0.1);
+    expSpin.setDecimals(2);
+    expSpin.setSuffix(" EV");
+    expSpin.setValue(toneDraft.exposure);
+    options->addRow("Exposure", &expSpin);
+    for (auto *sp : {&contrastSpin, &warmthSpin, &satSpin}) {
+      sp->setRange(-100, 100);
+      sp->setSingleStep(5);
+    }
+    contrastSpin.setValue(toneDraft.contrast);
+    warmthSpin.setValue(toneDraft.warmth);
+    satSpin.setValue(toneDraft.saturation);
+    options->addRow("Contrast", &contrastSpin);
+    options->addRow("Warmth", &warmthSpin);
+    options->addRow("Saturation", &satSpin);
+    monoCheck.setChecked(toneDraft.monochrome);
+    auto resetBtn = new QPushButton("Reset tone");
+    resetBtn->setAutoDefault(false);
+    options->addRow(&monoCheck, resetBtn);
+    tonePreview.setFixedSize(260, 170);
+    tonePreview.setAlignment(Qt::AlignCenter);
+    tonePreview.setStyleSheet("background:#132532;border-radius:6px;");
+    options->addRow(&tonePreview);
+    QImage baseProxy;
+    auto assetIt = b.assets.constFind(s.frames[frame].asset);
+    if (assetIt != b.assets.cend())
+      baseProxy = assetIt->proxy.scaled(260, 170, Qt::KeepAspectRatio,
+                                        Qt::SmoothTransformation);
+    auto refreshTone = [&, baseProxy] {
+      toneDraft = {expSpin.value(), contrastSpin.value(), warmthSpin.value(),
+                   satSpin.value(), monoCheck.isChecked()};
+      satSpin.setEnabled(!toneDraft.monochrome);
+      if (!baseProxy.isNull())
+        tonePreview.setPixmap(
+            QPixmap::fromImage(applyTone(baseProxy, toneDraft)));
+    };
+    QObject::connect(&expSpin, &QDoubleSpinBox::valueChanged, &d, refreshTone);
+    for (auto *sp : {&contrastSpin, &warmthSpin, &satSpin})
+      QObject::connect(sp, &QSpinBox::valueChanged, &d, refreshTone);
+    QObject::connect(&monoCheck, &QCheckBox::toggled, &d, refreshTone);
+    QObject::connect(resetBtn, &QPushButton::clicked, &d, [&] {
+      expSpin.setValue(0.0);
+      contrastSpin.setValue(0);
+      warmthSpin.setValue(0);
+      satSpin.setValue(0);
+      monoCheck.setChecked(false);
+    });
+    refreshTone();
+  }
   QSpinBox from, to;
   for (auto spin : {&from, &to}) {
     spin->setRange(0, 100);
@@ -934,6 +1029,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
     if (object) {
       e.layer.angle = angle.value();
       e.type = type.currentIndex();
+      e.spotFinish = spotFinishCombo.currentIndex();
       if (qAbs(e.points - points.value()) > .005)
         e.points = points.value();
       e.runs = inlineFormats(text);
@@ -950,6 +1046,7 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
       s.frames[frame].layer.angle = angle.value();
       s.frames[frame].fade = e.fade;
       s.frames[frame].rect = e.rect;
+      s.frames[frame].tone = toneDraft;
     } else
       s.titleFade = e.fade;
     return true;

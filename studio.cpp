@@ -981,6 +981,11 @@ Studio::Studio() {
           &QAction::trigger);
   action(editMenu, "Crop / caption", [&] { crop(); }, "", true);
   action(output, "Binding & CMYK production…", [&] { pressDialog(this, b); });
+  action(output, "Client proofing flipbook (HTML)…",
+         [this] { exportClientProof(); });
+  action(output, "Import client review notes…",
+         [this] { importClientReview(); });
+  action(album, "Client review notes…", [this] { showClientNotes(); });
   for (bool all : {false, true})
     action(
         editMenu,
@@ -991,45 +996,45 @@ Studio::Studio() {
                         !frame().pinned,
                     "Unlock the sheet and unpin the frame first.");
           Book proposed = b;
-          QMap<QString, QList<QRectF>> cache;
           int found = 0, missed = 0, risk = 0;
           QList<int> changedSheets;
           QSet<int> risks;
-          QProgressDialog progress("Finding faces offline…", "Cancel", 0,
-                                   b.sheets.size(), this);
-          progress.setWindowModality(Qt::ApplicationModal);
-          for (int i = 0; i < b.sheets.size(); i++) {
-            progress.setValue(i);
-            if (progress.wasCanceled())
-              return;
-            auto &s = proposed.sheets[i];
-            if (s.locked || (!all && i != canvas->sheet))
-              continue;
-            for (int j = 0; j < s.frames.size(); j++) {
-              auto &f = s.frames[j];
-              if (s.blocked(f.layer) || f.pinned ||
-                  (!all && j != canvas->selected))
-                continue;
-              if (all && (f.x != .5 || f.y != .5 || f.zoom != 1))
-                continue;
-              auto &a = b.assets.constFind(f.asset).value();
-              if (!cache.contains(f.asset))
-                cache[f.asset] = detectFaces(a.proxy);
-              if (cache[f.asset].empty()) {
-                missed++;
-                continue;
-              }
-              if (changedSheets.empty() || changedSheets.last() != i)
-                changedSheets << i;
-              found++;
-              if (!positionFaces(f, a.pixels, cache[f.asset],
-                                 b.span(i) > b.width ? b.width : 0)) {
-                risk++;
-                risks << i;
-              }
-            }
-          }
-          progress.close();
+          bool done = runBackground(
+              this, "Finding faces offline…", b.sheets.size(),
+              [&](const std::function<bool(int, int)> &report) {
+                for (int i = 0; i < b.sheets.size(); i++) {
+                  if (!report(i, b.sheets.size()))
+                    return;
+                  auto &s = proposed.sheets[i];
+                  if (s.locked || (!all && i != canvas->sheet))
+                    continue;
+                  for (int j = 0; j < s.frames.size(); j++) {
+                    auto &f = s.frames[j];
+                    if (s.blocked(f.layer) || f.pinned ||
+                        (!all && j != canvas->selected))
+                      continue;
+                    if (all && (f.x != .5 || f.y != .5 || f.zoom != 1))
+                      continue;
+                    auto &a = b.assets.constFind(f.asset).value();
+                    auto faces = cachedDetectFaces(f.asset, a.proxy);
+                    if (faces.empty()) {
+                      missed++;
+                      continue;
+                    }
+                    if (changedSheets.empty() || changedSheets.last() != i)
+                      changedSheets << i;
+                    found++;
+                    if (!positionFaces(f, a.pixels, faces,
+                                       b.span(i) > b.width ? b.width : 0)) {
+                      risk++;
+                      risks << i;
+                    }
+                  }
+                }
+                report(b.sheets.size(), b.sheets.size());
+              });
+          if (!done)
+            return;
           if (!found) {
             QMessageBox::information(
                 this, "Face-aware crop",
@@ -1193,6 +1198,72 @@ Studio::Studio() {
   row->addWidget(themeButton);
   connect(themeButton, &QPushButton::clicked, workspace->actions().last(),
           &QAction::trigger);
+  workspace->addSeparator();
+  auto proofAction = workspace->addAction("CMYK soft proof");
+  proofAction->setCheckable(true);
+  proofAction->setShortcut(QKeySequence("Ctrl+Alt+Y"));
+  auto gamutAction = workspace->addAction("Out-of-gamut warning");
+  gamutAction->setCheckable(true);
+  gamutAction->setShortcut(QKeySequence("Ctrl+Shift+Y"));
+  auto ensureProofProfile = [this]() -> bool {
+    if (canvas->proofIcc.isEmpty() || !QFileInfo::exists(canvas->proofIcc))
+      canvas->proofIcc = defaultCmykProfile();
+    if (canvas->proofIcc.isEmpty()) {
+      QString f = QFileDialog::getOpenFileName(this, "CMYK soft-proof profile",
+                                               {}, "ICC (*.icc *.icm)");
+      if (f.isEmpty())
+        return false;
+      canvas->proofIcc = f;
+      QSettings("Omega", "Photobook Studio").setValue("softProofIcc", f);
+    }
+    return true;
+  };
+  connect(proofAction, &QAction::toggled, this,
+          [this, proofAction, gamutAction, ensureProofProfile](bool on) {
+            if (on && !ensureProofProfile()) {
+              QSignalBlocker b(proofAction);
+              proofAction->setChecked(false);
+              return;
+            }
+            canvas->softProof = on;
+            if (!on && gamutAction->isChecked()) {
+              QSignalBlocker b(gamutAction);
+              gamutAction->setChecked(false);
+              canvas->gamutWarning = false;
+            }
+            canvas->update();
+            statusBar()->showMessage(
+                on ? "CMYK soft proof on  •  " +
+                         QFileInfo(canvas->proofIcc).fileName()
+                   : "CMYK soft proof off",
+                5000);
+          });
+  connect(gamutAction, &QAction::toggled, this,
+          [this, proofAction, gamutAction, ensureProofProfile](bool on) {
+            if (on && !ensureProofProfile()) {
+              QSignalBlocker b(gamutAction);
+              gamutAction->setChecked(false);
+              return;
+            }
+            canvas->gamutWarning = on;
+            if (on && !proofAction->isChecked()) {
+              QSignalBlocker b(proofAction);
+              proofAction->setChecked(true);
+              canvas->softProof = true;
+            }
+            canvas->update();
+          });
+  action(workspace, "Choose soft-proof ICC profile…", [this] {
+    QString f = QFileDialog::getOpenFileName(this, "CMYK soft-proof profile",
+                                             {}, "ICC (*.icc *.icm)");
+    if (f.isEmpty())
+      return;
+    canvas->proofIcc = f;
+    QSettings("Omega", "Photobook Studio").setValue("softProofIcc", f);
+    canvas->update();
+    statusBar()->showMessage("Soft-proof profile: " + QFileInfo(f).fileName(),
+                             5000);
+  });
   for (auto a : bar->actions()) {
     if (a->text() == "Title" || a->text() == "Crop / caption" ||
         a->text() == "Import photos")

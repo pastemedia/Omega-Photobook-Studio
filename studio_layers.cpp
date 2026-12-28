@@ -682,13 +682,19 @@ void Studio::refresh() {
                    : i == b.sheets.size() - 1
                        ? "Back cover"
                        : QString("Pages %1 – %2").arg(2 * i).arg(2 * i + 1);
+    QString reviewTag = s.review.status == "approved" ? "  •  ✓ Approved"
+                        : s.review.status == "changes" ? "  •  ✎ Changes"
+                                                       : QString();
     pages->addItem(name + (s.layout.isEmpty() ? QString() : "\n" + s.layout) +
-                   (s.locked ? "   • Locked" : ""));
+                   (s.locked ? "   • Locked" : "") + reviewTag);
     auto item = pages->item(i);
     bool drag = i > 0 && i < b.sheets.size() - 1 && !s.locked;
     item->setFlags(item->flags().setFlag(Qt::ItemIsDragEnabled, drag));
-    item->setToolTip(drag ? "Drag above or below another spread to reorder"
-                          : "Fixed position");
+    QString tip = drag ? "Drag above or below another spread to reorder"
+                       : "Fixed position";
+    if (!s.review.comment.isEmpty())
+      tip += "\nClient note: " + s.review.comment;
+    item->setToolTip(tip);
     pages->item(i)->setIcon(QIcon(thumbnail(b, i, {92, 54})));
   }
   pages->setCurrentRow(canvas->sheet);

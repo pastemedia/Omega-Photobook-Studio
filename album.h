@@ -54,6 +54,21 @@ struct Decoration {
   QColor ink=QColor("#b48941");
   int opacity=100;
 };
+struct ToneAdjust {
+  double exposure = 0.0;
+  int contrast = 0;
+  int warmth = 0;
+  int saturation = 0;
+  bool monochrome = false;
+  bool active() const {
+    return qAbs(exposure) > 0.001 || contrast != 0 || warmth != 0 ||
+           saturation != 0 || monochrome;
+  }
+  bool operator==(const ToneAdjust &) const = default;
+};
+QImage applyTone(const QImage &src, const ToneAdjust &tone);
+enum class SpotFinish { None = 0, GoldFoil = 1, SilverFoil = 2, SpotUV = 3 };
+QString spotFinishName(int spotFinish);
 struct Element {
   int type = 0;
   QRect rect;
@@ -64,13 +79,15 @@ struct Element {
   Layer layer{"", 2};
   Typography font;
   QList<QTextLayout::FormatRange> runs;
-  int motif=0;
+  int motif = 0;
+  int spotFinish = 0;
 };
 struct VectorGlyphPath {
   QPainterPath path;
   QColor color;
   QRectF clip;
   QTransform transform;
+  QString spotName;
 };
 QList<VectorGlyphPath> vectorTextOutlines(const Element &e);
 QList<VectorGlyphPath> vectorSimpleTextOutlines(const QFont &font,
@@ -97,6 +114,7 @@ struct Frame {
   QPolygonF mask;
   std::optional<GridCell> cell;
   Decoration trim;
+  ToneAdjust tone;
   QPolygonF outline() const {
     if (mask.isEmpty())
       return QPolygonF(QRectF(rect));
@@ -107,6 +125,12 @@ struct Frame {
   }
 };
 enum class LayoutPriority { Balanced, LeastCrop, Favourites };
+struct ClientNote {
+  QString status, comment, author;
+  bool empty() const {
+    return status.isEmpty() && comment.isEmpty() && author.isEmpty();
+  }
+};
 struct Spread {
   QString title;
   QList<Frame> frames;
@@ -123,6 +147,7 @@ struct Spread {
   bool reflow = false;
   LayoutPriority priority = LayoutPriority::Balanced;
   Decoration paper, texture, border;
+  ClientNote review;
   // Photos use positive keys, overlays negative keys, the title group zero.
   Layer &layer(int k) {
     if (k >= folderBase)
@@ -201,6 +226,7 @@ Spread transformFolder(const Spread &, int, QRect target, double degrees,
 struct WeddingOptions {
   int theme = 1, density = 3, seed = 0;
   bool panorama = false, unusedOnly = false, byName = false;
+  bool protectFaces = true;
 };
 struct WeddingLayout {
   QString name;

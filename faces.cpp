@@ -1,4 +1,5 @@
 #include "production.h"
+#include <QMutex>
 extern "C" {
 #include "pico/picornt.h"
 }
@@ -28,8 +29,42 @@ QList<QRectF> detectFaces(const QImage &image) {
   }
   return faces;
 }
+QList<QRectF> cachedDetectFaces(const QString &key, const QImage &proxy) {
+  if (key.isEmpty() || proxy.isNull())
+    return {};
+  static QMutex mutex;
+  static QHash<QString, QList<QRectF>> cache;
+  {
+    QMutexLocker lock(&mutex);
+    auto it = cache.constFind(key);
+    if (it != cache.cend())
+      return it.value();
+  }
+  QList<QRectF> found = detectFaces(proxy);
+  QMutexLocker lock(&mutex);
+  if (cache.size() > 2048)
+    cache.clear();
+  cache.insert(key, found);
+  return found;
+}
+bool faceCrossesFold(const Frame &f, QSize pixels, const QList<QRectF> &faces,
+                     int fold) {
+  if (faces.empty() || fold <= 0 || pixels.isEmpty() ||
+      !(f.rect.left() < fold && f.rect.right() >= fold))
+    return false;
+  double scale = f.zoom * qMax(double(f.rect.width()) / pixels.width(),
+                               double(f.rect.height()) / pixels.height());
+  double w = f.rect.width() / scale / pixels.width();
+  double seam = (1.0 - w) * f.x + w * (fold - f.rect.left()) / f.rect.width();
+  double band = 0.025 * w;
+  for (const auto &face : faces) {
+    if (face.left() < seam + band && face.right() > seam - band)
+      return true;
+  }
+  return false;
+}
 // Optimize crop position at fixed zoom. Protect every padded face and
-// penalize the fold and caption band. Leave unrecognized frames alone.
+// penalize the fold crease buffer and caption band. Leave unrecognized frames alone.
 bool positionFaces(Frame &f, QSize size, const QList<QRectF> &faces, int fold) {
   if (faces.empty() || f.pinned)
     return false;
@@ -52,8 +87,11 @@ bool positionFaces(Frame &f, QSize size, const QList<QRectF> &faces, int fold) {
         if (fold > 0 && f.rect.left() < fold && f.rect.right() >= fold) {
           double seam =
               visible.left() + w * (fold - f.rect.left()) / f.rect.width();
+          double band = 0.025 * w;
           if (face.left() < seam && face.right() > seam)
-            cost += 1;
+            cost += 2.0;
+          else if (face.left() < seam + band && face.right() > seam - band)
+            cost += 0.8;
         }
       }
       double score = cost * 100 + (x - .5) * (x - .5) + (y - .5) * (y - .5);

@@ -104,6 +104,9 @@ std::optional<Book> designWedding(QWidget *parent, const Book &source,
     panorama->setParent(sidebar);
     panorama->hide();
   }
+  auto protectFaces = new QCheckBox("Protect faces & gutter fold");
+  protectFaces->setChecked(true);
+  controls->addWidget(protectFaces);
   auto note = new QLabel(
       single ? "Choose a layout below the preview. Crops and captions follow "
                "their photos."
@@ -177,7 +180,8 @@ std::optional<Book> designWedding(QWidget *parent, const Book &source,
                             seed->value(),
                             panorama->isChecked(),
                             scope->currentIndex() == 1,
-                            order->currentIndex() == 1};
+                            order->currentIndex() == 1,
+                            protectFaces->isChecked()};
     try {
       if (single) {
         candidate = source;
@@ -229,6 +233,7 @@ std::optional<Book> designWedding(QWidget *parent, const Book &source,
     QObject::connect(box, &QComboBox::currentIndexChanged, &dialog, rebuild);
   QObject::connect(seed, &QSpinBox::valueChanged, &dialog, rebuild);
   QObject::connect(panorama, &QCheckBox::toggled, &dialog, rebuild);
+  QObject::connect(protectFaces, &QCheckBox::toggled, &dialog, rebuild);
   for (auto field : {title, date})
     QObject::connect(field, &QLineEdit::textChanged, &dialog, rebuild);
   QTimer::singleShot(0, &dialog, rebuild);

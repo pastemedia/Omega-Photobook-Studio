@@ -1,4 +1,5 @@
 #include "smart.h"
+#include "production.h"
 #include <cmath>
 
 namespace {
@@ -213,6 +214,10 @@ QList<Suggestion> suggestions(const Book &book, int index,
       f.cell.reset();
       f.mask.clear();
       f.layer.angle = f.layer.shear = 0;
+      const auto &asset = book.assets.constFind(f.asset).value();
+      auto faces = cachedDetectFaces(f.asset, asset.proxy);
+      if (!faces.isEmpty())
+        positionFaces(f, asset.pixels, faces, pair ? book.width : 0);
     }
     result << Suggestion{next, plan.cost, qRound(100 * plan.fit / n)};
     if (result.size() == 5)

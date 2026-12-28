@@ -8,6 +8,7 @@
 #include "layout_panel.h"
 #include "placement.h"
 #include "production.h"
+#include "proofing.h"
 #include "spread_list.h"
 #include "studio_icons.h"
 #include "tools_ui.h"
@@ -116,6 +117,9 @@ class Studio : public QMainWindow, private Document {
   void importPhotos();
   void importFolder();
   void exportProofPdf();
+  void exportClientProof();
+  void importClientReview();
+  void showClientNotes();
   void exportLab(bool singles);
   void showPreview(bool autoPlay = false);
   void crop();

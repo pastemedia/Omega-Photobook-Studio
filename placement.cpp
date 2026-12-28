@@ -1,4 +1,5 @@
 #include "placement.h"
+#include "production.h"
 #include <cmath>
 
 static bool editable(const Spread &s, int frame) {
@@ -9,6 +10,18 @@ static void replacePhoto(Frame &frame, const QString &key) {
   frame.zoom = 1;
   frame.x = frame.y = .5;
   frame.caption.clear();
+  frame.tone = {};
+}
+static void protectFrameFaces(const Book &book, int sheetIdx, Frame &f) {
+  if (f.pinned || !book.assets.contains(f.asset))
+    return;
+  const auto &asset = book.assets.constFind(f.asset).value();
+  if (asset.placeholder())
+    return;
+  auto faces = cachedDetectFaces(f.asset, asset.proxy);
+  if (!faces.isEmpty())
+    positionFaces(f, asset.pixels, faces,
+                  book.span(sheetIdx) > book.width ? book.width : 0);
 }
 
 FillPlan planFill(const Book &book, int index, QStringList candidates,
@@ -76,6 +89,7 @@ void applyFill(Book &book, const FillPlan &plan) {
                 book.assets.contains(change.asset),
             "The frame or photo changed. Try filling again.");
     replacePhoto(f, change.asset);
+    protectFrameFaces(book, change.sheet, f);
   }
 }
 QList<int> placePhotos(Book &b, int index, int target, QPoint point,
@@ -91,6 +105,7 @@ QList<int> placePhotos(Book &b, int index, int target, QPoint point,
     require(target > 0 && target <= s.frames.size() && editable(s, target - 1),
             "Unlock or unpin this photo first.");
     replacePhoto(s.frames[target - 1], keys.takeFirst());
+    protectFrameFaces(b, index, s.frames[target - 1]);
     ids << target;
     auto fill = planFill(b, index, keys, false, false);
     applyFill(b, fill);
@@ -127,6 +142,7 @@ QList<int> placePhotos(Book &b, int index, int target, QPoint point,
     rect.moveTop(qBound(0, rect.top(), h - rect.height()));
     Frame f{keys.at(i), rect};
     f.layer.z = z++;
+    protectFrameFaces(b, index, f);
     s.frames << f;
     ids << int(s.frames.size());
   }
@@ -139,6 +155,7 @@ static void exchangeContents(Frame &a, Frame &b) {
   std::swap(a.x, b.x);
   std::swap(a.y, b.y);
   std::swap(a.zoom, b.zoom);
+  std::swap(a.tone, b.tone);
 }
 
 void swapFramePhotos(Spread &s, int first, int second) {

@@ -3,15 +3,227 @@
 #include "indian.h"
 #include "omega/foundation/geometry.hpp"
 #include "photo_detail.h"
+#include "production.h"
+#include <cmath>
+#ifdef OMEGA_HAVE_LIBRAW
+#include <libraw/libraw.h>
+#endif
+
 QString digest(const QByteArray &data) {
   return QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
+}
+QString spotFinishName(int spotFinish) {
+  switch (spotFinish) {
+  case int(SpotFinish::GoldFoil):
+    return "Gold_Foil";
+  case int(SpotFinish::SilverFoil):
+    return "Silver_Foil";
+  case int(SpotFinish::SpotUV):
+    return "Spot_UV";
+  default:
+    return {};
+  }
+}
+QImage applyTone(const QImage &src, const ToneAdjust &tone) {
+  if (!tone.active() || src.isNull())
+    return src;
+  QImage img = src.convertToFormat(QImage::Format_ARGB32);
+  const double gain = std::pow(2.0, qBound(-2.0, tone.exposure, 2.0));
+  const double cf = 1.0 + qBound(-100, tone.contrast, 100) / 100.0 * 0.85;
+  const double w = qBound(-100, tone.warmth, 100);
+  const double sat =
+      tone.monochrome ? 0.0 : 1.0 + qBound(-100, tone.saturation, 100) / 100.0;
+  for (int y = 0; y < img.height(); ++y) {
+    QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+    for (int x = 0; x < img.width(); ++x) {
+      const int a = qAlpha(line[x]);
+      double r = qRed(line[x]) * gain;
+      double g = qGreen(line[x]) * gain;
+      double b = qBlue(line[x]) * gain;
+      r = (r - 127.5) * cf + 127.5 + w * 0.28;
+      g = (g - 127.5) * cf + 127.5 + w * 0.05;
+      b = (b - 127.5) * cf + 127.5 - w * 0.28;
+      const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r = luma + (r - luma) * sat;
+      g = luma + (g - luma) * sat;
+      b = luma + (b - luma) * sat;
+      line[x] = qRgba(qBound(0, qRound(r), 255), qBound(0, qRound(g), 255),
+                      qBound(0, qRound(b), 255), a);
+    }
+  }
+  return img;
+}
+static bool isRawPayload(const QByteArray &data) {
+  if (data.size() < 16)
+    return false;
+  if (data.mid(4, 8) == "ftypcrx ")
+    return true;
+  if (data.startsWith("FUJIFILMCCD-RAW"))
+    return true;
+  if (data.startsWith("IIRO") || data.startsWith("IIRS") ||
+      data.startsWith(QByteArray("IIU\0", 4)))
+    return true;
+  return data.startsWith(QByteArray("II\x2a\0", 4)) ||
+         data.startsWith(QByteArray("MM\0\x2a", 4));
+}
+static bool hasDngOrCfaMarker(const QByteArray &data) {
+  if (data.size() < 16)
+    return false;
+  const bool le = data.startsWith(QByteArray("II\x2a\0", 4));
+  const bool be = data.startsWith(QByteArray("MM\0\x2a", 4));
+  if (!le && !be)
+    return false;
+  auto u16 = [&](int off) -> quint16 {
+    if (off + 2 > data.size())
+      return 0;
+    const auto *p = reinterpret_cast<const uchar *>(data.constData() + off);
+    return le ? quint16(p[0] | (p[1] << 8)) : quint16((p[0] << 8) | p[1]);
+  };
+  auto u32 = [&](int off) -> quint32 {
+    if (off + 4 > data.size())
+      return 0;
+    const auto *p = reinterpret_cast<const uchar *>(data.constData() + off);
+    return le ? quint32(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24))
+              : quint32((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]);
+  };
+  const quint32 ifd = u32(4);
+  if (ifd == 0 || ifd + 2 > quint32(data.size()))
+    return false;
+  const quint16 entries = u16(int(ifd));
+  for (quint16 i = 0; i < entries; ++i) {
+    const int eoff = int(ifd) + 2 + i * 12;
+    if (eoff + 12 > data.size())
+      break;
+    const quint16 tag = u16(eoff);
+    if (tag == 0xC612) // DNGVersion
+      return true;
+    if (tag == 0x0106) { // PhotometricInterpretation
+      const quint16 val = u16(eoff + 8);
+      if (val == 32803 || val == 34892) // CFA or LinearRaw
+        return true;
+    }
+  }
+  return false;
+}
+static QImage decodeEmbeddedJpeg(const QByteArray &data, int bound,
+                                 QSize *original) {
+  QImage best;
+  QSize bestSize;
+  int pos = 0;
+  while ((pos = data.indexOf(QByteArray("\xff\xd8\xff", 3), pos)) >= 0) {
+    int end = data.indexOf(QByteArray("\xff\xd9", 2), pos + 3);
+    if (end < 0)
+      break;
+    QByteArray slice = data.mid(pos, end - pos + 2);
+    QBuffer buf(&slice);
+    buf.open(QIODevice::ReadOnly);
+    QImageReader r(&buf);
+    if (r.format() == "jpeg") {
+      QSize s = r.size();
+      if (s.width() > 0 && s.height() > 0 &&
+          qint64(s.width()) * s.height() >
+              qint64(bestSize.width()) * bestSize.height() &&
+          qint64(s.width()) * s.height() <= 62000000) {
+        r.setAutoTransform(true);
+        if (bound && qMax(s.width(), s.height()) > bound)
+          r.setScaledSize(s.scaled(bound, bound, Qt::KeepAspectRatio));
+        QImage cand = r.read();
+        if (!cand.isNull()) {
+          best = cand;
+          bestSize = s;
+        }
+      }
+    }
+    pos = end + 2;
+  }
+  if (!best.isNull() && original)
+    *original = bestSize;
+  return best;
+}
+static QImage decodeRaw(const QByteArray &data, int bound, QSize *original) {
+  if (!isRawPayload(data))
+    return {};
+#ifdef OMEGA_HAVE_LIBRAW
+  LibRaw raw;
+  raw.imgdata.params.use_camera_wb = 1;
+  raw.imgdata.params.output_color = 1; // sRGB
+  raw.imgdata.params.output_bps = 8;
+  raw.imgdata.params.half_size = (bound > 0 && bound <= 1024) ? 1 : 0;
+  if (raw.open_buffer(const_cast<char *>(data.constData()),
+                      size_t(data.size())) == LIBRAW_SUCCESS) {
+    QSize fullSize(raw.imgdata.sizes.width, raw.imgdata.sizes.height);
+    if (raw.imgdata.sizes.flip == 5 || raw.imgdata.sizes.flip == 6)
+      fullSize.transpose();
+    if (raw.unpack() == LIBRAW_SUCCESS &&
+        raw.dcraw_process() == LIBRAW_SUCCESS) {
+      int err = 0;
+      libraw_processed_image_t *mem = raw.dcraw_make_mem_image(&err);
+      if (mem && err == LIBRAW_SUCCESS && mem->type == LIBRAW_IMAGE_BITMAP &&
+          mem->bits == 8 && (mem->colors == 3 || mem->colors == 1)) {
+        QImage::Format fmt =
+            mem->colors == 3 ? QImage::Format_RGB888 : QImage::Format_Grayscale8;
+        QImage img(mem->width, mem->height, fmt);
+        const int rowBytes = mem->width * mem->colors;
+        for (int y = 0; y < mem->height; ++y)
+          memcpy(img.scanLine(y), mem->data + y * rowBytes, size_t(rowBytes));
+        LibRaw::dcraw_clear_mem(mem);
+        raw.recycle();
+        if (original)
+          *original =
+              fullSize.isValid() && !fullSize.isEmpty() ? fullSize : img.size();
+        if (bound && qMax(img.width(), img.height()) > bound)
+          img = img.scaled(bound, bound, Qt::KeepAspectRatio,
+                           Qt::SmoothTransformation);
+        if (img.colorSpace().isValid())
+          img.convertToColorSpace(QColorSpace::SRgb);
+        return img;
+      }
+      if (mem)
+        LibRaw::dcraw_clear_mem(mem);
+    }
+    if (raw.unpack_thumb() == LIBRAW_SUCCESS) {
+      int err = 0;
+      libraw_processed_image_t *thumb = raw.dcraw_make_mem_thumb(&err);
+      if (thumb && err == LIBRAW_SUCCESS) {
+        QImage img;
+        if (thumb->type == LIBRAW_IMAGE_JPEG)
+          img.loadFromData(thumb->data, int(thumb->data_size), "JPEG");
+        else if (thumb->type == LIBRAW_IMAGE_BITMAP && thumb->bits == 8 &&
+                 thumb->colors == 3) {
+          img = QImage(thumb->width, thumb->height, QImage::Format_RGB888);
+          for (int y = 0; y < thumb->height; ++y)
+            memcpy(img.scanLine(y), thumb->data + y * thumb->width * 3,
+                   size_t(thumb->width * 3));
+        }
+        LibRaw::dcraw_clear_mem(thumb);
+        raw.recycle();
+        if (!img.isNull()) {
+          if (original)
+            *original = fullSize.isValid() && !fullSize.isEmpty() ? fullSize
+                                                                  : img.size();
+          if (bound && qMax(img.width(), img.height()) > bound)
+            img = img.scaled(bound, bound, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+          return img;
+        }
+      }
+    }
+    raw.recycle();
+  }
+#endif
+  return decodeEmbeddedJpeg(data, bound, original);
 }
 static QImage decode(QByteArray data, int bound, QSize *original = nullptr) {
   QBuffer buf(&data);
   buf.open(QIODevice::ReadOnly);
   QImageReader r(&buf);
-  require(QList<QByteArray>{"jpeg", "png", "tiff"}.contains(r.format()),
-          "Unsupported image");
+  const QByteArray fmt = r.format();
+  const bool dngTiff = fmt == "tiff" && hasDngOrCfaMarker(data);
+  if (dngTiff || !QList<QByteArray>{"jpeg", "png", "tiff", "webp"}.contains(fmt)) {
+    QImage rawImg = decodeRaw(data, bound, original);
+    require(!rawImg.isNull(), "Unsupported image");
+    return rawImg;
+  }
   QSize s = r.size();
   require(s.width() > 0 && s.height() > 0 &&
               qint64(s.width()) * s.height() <= 62000000,
@@ -25,6 +237,8 @@ static QImage decode(QByteArray data, int bound, QSize *original = nullptr) {
   if (bound && qMax(s.width(), s.height()) > bound)
     r.setScaledSize(s.scaled(bound, bound, Qt::KeepAspectRatio));
   auto img = r.read();
+  if (img.isNull() && fmt == "tiff")
+    img = decodeRaw(data, bound, original);
   require(!img.isNull(), "Cannot decode image");
   if (img.colorSpace().isValid())
     img.convertToColorSpace(QColorSpace::SRgb);
@@ -234,6 +448,7 @@ QStringList Book::check(int ppi) const {
       require(e.type >= 0 &&
                   (e.type <= 7 || (e.type == 8 && e.motif > 0 &&
                                    e.motif <= designs(Art::Motif).size())) &&
+                  e.spotFinish >= 0 && e.spotFinish <= 3 &&
                   e.points >= .01 && e.points <= 500 && e.color.isValid() &&
                   e.rect.isValid() &&
                   QRect(0, 0, span(i), height).contains(e.rect),
@@ -262,11 +477,18 @@ QStringList Book::check(int ppi) const {
               "Invalid frame or missing asset");
       if (s.hidden(f.layer))
         continue;
-      if (assets.constFind(f.asset)->placeholder())
+      const auto &asset = assets.constFind(f.asset).value();
+      if (asset.placeholder())
         issues << QString("Sheet %1: replace template photo").arg(i + 1);
-      double effective = 25400 / scaleFor(f, assets.constFind(f.asset)->pixels);
+      double effective = 25400 / scaleFor(f, asset.pixels);
       if (effective < ppi)
         issues << QString("Sheet %1: %2 ppi").arg(i + 1).arg(int(effective));
+      if (!asset.placeholder() && span(i) > width &&
+          f.rect.left() < width && f.rect.right() > width) {
+        auto faces = cachedDetectFaces(f.asset, asset.proxy);
+        if (faceCrossesFold(f, asset.pixels, faces, width))
+          issues << QString("Sheet %1: face crosses center fold").arg(i + 1);
+      }
     }
   }
   return issues;
@@ -456,10 +678,26 @@ void Book::draw(QPainter &p, int i, bool preview, bool skipVectorText) const {
         }
         if (illustrated)
           weddingPlaceholder(p, s.theme, f.rect);
-        else
-          p.drawImage(
-              QRectF(f.rect), im,
-              QRectF((im.width() - w) * f.x, (im.height() - h) * f.y, w, h));
+        else {
+          QRectF srcRect((im.width() - w) * f.x, (im.height() - h) * f.y, w, h);
+          if (f.tone.active()) {
+            if (preview) {
+              p.drawImage(QRectF(f.rect), applyTone(im, f.tone), srcRect);
+            } else {
+              QRect crop = srcRect.toAlignedRect().adjusted(-1, -1, 1, 1) &
+                           im.rect();
+              if (crop.isValid() && !crop.isEmpty()) {
+                QImage toned = applyTone(im.copy(crop), f.tone);
+                p.drawImage(QRectF(f.rect), toned,
+                            srcRect.translated(-crop.topLeft()));
+              } else {
+                p.drawImage(QRectF(f.rect), applyTone(im, f.tone), srcRect);
+              }
+            }
+          } else {
+            p.drawImage(QRectF(f.rect), im, srcRect);
+          }
+        }
         p.restore();
         if (!path.isEmpty()) {
           p.save();
@@ -555,11 +793,15 @@ void Book::draw(QPainter &p, int i, bool preview, bool skipVectorText) const {
           });
     else {
       const auto &e = s.elements[-key - 1];
+      const bool spotVector =
+          skipVectorText && e.spotFinish > 0 && e.type != 8 &&
+          textOpaque(e.fade);
       bool vecElem =
-          skipVectorText && e.type < 3 &&
-          textEligible(s, key, e.fade,
-                       rotation(e.rect, layer.angle, layer.shear)
-                           .mapRect(QRectF(e.rect)));
+          spotVector ||
+          (skipVectorText && e.type < 3 &&
+           textEligible(s, key, e.fade,
+                        rotation(e.rect, layer.angle, layer.shear)
+                            .mapRect(QRectF(e.rect))));
       if (vecElem) {
         p.restore();
         continue;
@@ -672,14 +914,41 @@ QList<VectorGlyphPath> Book::collectVectorText(int i) const {
       }
     } else {
       const auto &e = s.elements[-key - 1];
-      if (e.type >= 3 || e.text.isEmpty())
-        continue;
+      const QString spot = spotFinishName(e.spotFinish);
+      const bool spotMode = !spot.isEmpty() && e.type != 8 && textOpaque(e.fade);
       QTransform rot = rotation(e.rect, layer.angle, layer.shear);
-      if (!textEligible(s, key, e.fade, rot.mapRect(QRectF(e.rect))))
-        continue;
-      for (auto &vg : vectorTextOutlines(e)) {
-        vg.transform = vg.transform * rot;
-        result.append(vg);
+      if (e.type < 3) {
+        if (e.text.isEmpty())
+          continue;
+        if (!spotMode &&
+            !textEligible(s, key, e.fade, rot.mapRect(QRectF(e.rect))))
+          continue;
+        for (auto &vg : vectorTextOutlines(e)) {
+          vg.transform = vg.transform * rot;
+          vg.spotName = spot;
+          result.append(vg);
+        }
+      } else if (spotMode) {
+        QPainterPath shape;
+        const QRectF r(e.rect);
+        if (e.type == 3)
+          shape.addRect(r);
+        else if (e.type == 4)
+          shape.addEllipse(r);
+        else if (e.type == 5)
+          shape.addPolygon(QPolygonF{QPointF(r.center().x(), r.top()),
+                                     r.bottomLeft(), r.bottomRight()});
+        else if (e.type == 6)
+          shape.addRoundedRect(r, r.height() * .16, r.height() * .16);
+        else if (e.type == 7) {
+          double thick = qMax(1.0, e.points * 25400. / 72.0);
+          shape.addRect(QRectF(r.left(), r.center().y() - thick / 2.0,
+                               r.width(), thick));
+        }
+        if (!shape.isEmpty()) {
+          shape.closeSubpath();
+          result.append({shape, e.color, sheetClip, rot, spot});
+        }
       }
     }
   }

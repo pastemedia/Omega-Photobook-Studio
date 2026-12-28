@@ -1,11 +1,14 @@
 #pragma once
 #include "photo_detail.h"
+#include "production.h"
 #include "selection.h"
 #include "tools_ui.h"
 #include <QtWidgets>
 class Canvas : public QWidget {
 public:
   bool dark = false;
+  bool softProof = false, gamutWarning = false;
+  QString proofIcc;
   Book *book = nullptr;
   int sheet = 1, selected = -1, element = -1;
   QRect ghost, original;
@@ -594,10 +597,34 @@ public:
       }
       return;
     }
+    auto drawSpread = [&](const Book &src) {
+      if (!softProof || proofIcc.isEmpty()) {
+        src.draw(p, sheet, true);
+        return;
+      }
+      const double dpr = devicePixelRatioF();
+      const QSize pxSize(qBound(1, qRound(w * s * dpr), 2800),
+                         qBound(1, qRound(h * s * dpr), 2800));
+      QImage buf(pxSize, QImage::Format_RGB32);
+      if (buf.isNull()) {
+        src.draw(p, sheet, true);
+        return;
+      }
+      buf.fill(Qt::white);
+      QPainter bp(&buf);
+      bp.setRenderHint(QPainter::Antialiasing);
+      bp.setRenderHint(QPainter::SmoothPixmapTransform);
+      bp.scale(double(pxSize.width()) / w, double(pxSize.height()) / h);
+      src.draw(bp, sheet, true);
+      bp.end();
+      QString desc;
+      QImage proofed = softProofImage(buf, proofIcc, gamutWarning, &desc);
+      p.drawImage(QRectF(0, 0, w, h), proofed);
+    };
     if (typing) {
       Book preview = *book;
       preview.sheets[sheet].layer(key()).hidden = true;
-      preview.draw(p, sheet, true);
+      drawSpread(preview);
     } else if (ghost.isValid() &&
                ((!many.empty() && handle < 0) || (!folder && key()))) {
       Book preview = *book;
@@ -612,13 +639,13 @@ public:
           s.elements[element].rect = ghost;
         s.layer(key()).angle = angle;
       }
-      preview.draw(p, sheet, true);
+      drawSpread(preview);
     } else if (collective() && ghost.isValid()) {
       try {
         Book preview = *book;
         preview.sheets[sheet] = transformArtwork(
             page(), selectionLeaves(page(), ids()), ghost, angle, paper());
-        preview.draw(p, sheet, true);
+        drawSpread(preview);
         feedback =
             handle == 8 ? QString::number(angle, 'f', 1) + "°"
             : handle >= 0
@@ -629,10 +656,10 @@ public:
       } catch (const std::exception &ex) {
         invalid = true;
         feedback = QString::fromUtf8(ex.what());
-        book->draw(p, sheet, true);
+        drawSpread(*book);
       }
     } else
-      book->draw(p, sheet, true);
+      drawSpread(*book);
     if (page().frames.empty() && page().elements.empty() &&
         page().title.isEmpty()) {
       p.save();
@@ -735,6 +762,22 @@ public:
     }
     p.restore();
     p.drawText(2, 13, units[book->unit]);
+    if (softProof && !proofIcc.isEmpty()) {
+      QString tag = gamutWarning ? "CMYK Soft Proof • Gamut"
+                                 : "CMYK Soft Proof";
+      QFont bf = QWidget::font();
+      bf.setBold(true);
+      bf.setPointSize(9);
+      p.setFont(bf);
+      int tw = p.fontMetrics().horizontalAdvance(tag) + 18;
+      QRect pill(width() - tw - 12, 26, tw, 22);
+      p.setPen(Qt::NoPen);
+      p.setBrush(gamutWarning ? QColor(145, 24, 128, 220)
+                              : QColor(23, 40, 53, 215));
+      p.drawRoundedRect(pill, 6, 6);
+      p.setPen(gamutWarning ? QColor("#ffe3fb") : QColor("#86edd1"));
+      p.drawText(pill, Qt::AlignCenter, tag);
+    }
     if (typing) {
       placeTextBar();
       p.setTransform(

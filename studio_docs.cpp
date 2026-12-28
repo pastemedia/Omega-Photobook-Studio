@@ -274,6 +274,119 @@ void Studio::exportProofPdf() {
     statusBar()->showMessage("Saved " + path);
 }
 
+void Studio::exportClientProof() {
+  QString path = QFileDialog::getSaveFileName(
+      this, "Export client proofing flipbook", label() + "-proof.html",
+      "HTML flipbook (*.html)");
+  if (path.isEmpty())
+    return;
+  if (!path.endsWith(".html", Qt::CaseInsensitive))
+    path += ".html";
+  const Book snapshot = b;
+  const QString title = label();
+  bool completed = runBackground(
+      this, "Building HTML proofing flipbook…", snapshot.sheets.size(),
+      [&](const std::function<bool(int, int)> &report) {
+        exportClientProofHtml(snapshot, path, title, 1600, report);
+      });
+  if (completed)
+    statusBar()->showMessage("Saved client proofing flipbook  •  " + path,
+                             8000);
+}
+
+void Studio::importClientReview() {
+  QString path = QFileDialog::getOpenFileName(
+      this, "Import client review notes", {}, "Review JSON (*.json)");
+  if (path.isEmpty())
+    return;
+  ReviewImportSummary summary;
+  edit(
+      [&] { summary = importClientReviewJson(b, path); },
+      true);
+  statusBar()->showMessage(
+      QString("Imported %1 spread notes  •  %2 approved  •  %3 changes  •  %4 "
+              "comments")
+          .arg(summary.matched)
+          .arg(summary.approved)
+          .arg(summary.changes)
+          .arg(summary.comments),
+      10000);
+  showClientNotes();
+}
+
+void Studio::showClientNotes() {
+  QDialog dlg(this);
+  dlg.setWindowTitle("Client review notes");
+  dlg.resize(fitDialogSize(&dlg, {720, 440}));
+  QVBoxLayout layout(&dlg);
+  QTableWidget table(b.sheets.size(), 3);
+  table.setHorizontalHeaderLabels({"Spread", "Status", "Comment"});
+  table.setSelectionBehavior(QAbstractItemView::SelectRows);
+  table.setSelectionMode(QAbstractItemView::SingleSelection);
+  table.setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table.verticalHeader()->hide();
+  table.horizontalHeader()->setStretchLastSection(true);
+  table.setColumnWidth(0, 150);
+  table.setColumnWidth(1, 130);
+  int count = 0;
+  for (int i = 0; i < b.sheets.size(); ++i) {
+    const auto &s = b.sheets[i];
+    QString name = i == 0 ? "Front cover"
+                   : i == b.sheets.size() - 1
+                       ? "Back cover"
+                       : QString("Pages %1 – %2").arg(2 * i).arg(2 * i + 1);
+    QString status = s.review.status == "approved" ? "✓ Approved"
+                     : s.review.status == "changes" ? "✎ Changes"
+                                                    : "Pending";
+    if (!s.review.empty())
+      ++count;
+    table.setItem(i, 0, new QTableWidgetItem(name));
+    table.setItem(i, 1, new QTableWidgetItem(status));
+    table.setItem(i, 2, new QTableWidgetItem(s.review.comment));
+    if (s.review.status == "approved")
+      table.item(i, 1)->setForeground(QColor("#0f7d64"));
+    else if (s.review.status == "changes")
+      table.item(i, 1)->setForeground(QColor("#b86b11"));
+  }
+  layout.addWidget(new QLabel(
+      QString("%1 of %2 spreads have client review feedback. Double-click a row "
+              "to jump to that spread.")
+          .arg(count)
+          .arg(b.sheets.size())));
+  layout.addWidget(&table, 1);
+  QHBoxLayout row;
+  auto jump = new QPushButton("Jump to spread");
+  auto clear = new QPushButton("Clear note");
+  auto close = new QPushButton("Close");
+  row.addWidget(jump);
+  row.addWidget(clear);
+  row.addStretch();
+  row.addWidget(close);
+  layout.addLayout(&row);
+  auto doJump = [&] {
+    int r = table.currentRow();
+    if (r < 0 || r >= b.sheets.size())
+      return;
+    canvas->sheet = r;
+    refresh();
+    dlg.accept();
+  };
+  connect(&table, &QTableWidget::cellDoubleClicked, &dlg,
+          [&](int, int) { doJump(); });
+  connect(jump, &QPushButton::clicked, &dlg, doJump);
+  connect(clear, &QPushButton::clicked, &dlg, [&] {
+    int r = table.currentRow();
+    if (r < 0 || r >= b.sheets.size() || b.sheets[r].review.empty())
+      return;
+    edit([&] { b.sheets[r].review = {}; }, true);
+    table.item(r, 1)->setText("Pending");
+    table.item(r, 1)->setForeground(palette().text().color());
+    table.item(r, 2)->setText({});
+  });
+  connect(close, &QPushButton::clicked, &dlg, &QDialog::reject);
+  dlg.exec();
+}
+
 void Studio::exportLab(bool singles) {
   auto dir = QFileDialog::getExistingDirectory(
       this, singles ? "Parent folder for lab-pages"
@@ -296,7 +409,8 @@ void Studio::exportLab(bool singles) {
 void Studio::importPhotos() {
   auto paths = QFileDialog::getOpenFileNames(
       this, "Import photographs", {},
-      "Photos (*.jpg *.jpeg *.png *.tif *.tiff)");
+      "Photos (*.jpg *.jpeg *.png *.tif *.tiff *.webp *.dng *.cr3 *.cr2 *.nef "
+      "*.arw *.raf *.rw2 *.orf)");
   importPhotoPaths(paths);
 }
 void Studio::importFolder() {
@@ -304,7 +418,10 @@ void Studio::importFolder() {
   if (dir.isEmpty())
     return;
   QStringList paths;
-  QDirIterator it(dir, {"*.jpg", "*.jpeg", "*.png", "*.tif", "*.tiff"},
+  QDirIterator it(dir,
+                  {"*.jpg", "*.jpeg", "*.png", "*.tif", "*.tiff", "*.webp",
+                   "*.dng", "*.cr3", "*.cr2", "*.nef", "*.arw", "*.raf",
+                   "*.rw2", "*.orf"},
                   QDir::Files, QDirIterator::Subdirectories);
   while (it.hasNext())
     paths << it.next();

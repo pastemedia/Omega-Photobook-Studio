@@ -1,4 +1,5 @@
 #include "album.h"
+#include "production.h"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -95,7 +96,7 @@ struct Choice {
 };
 // Minimum cost bijection, one photo per slot. At most 64 subset states.
 Choice match(const Book &book, const QStringList &ids,
-             const WeddingLayout &layout) {
+             const WeddingLayout &layout, bool protectFaces, int fold) {
   int n = ids.size(), end = (1 << n) - 1;
   std::array<double, 64> cost;
   cost.fill(1e9);
@@ -109,14 +110,23 @@ Choice match(const Book &book, const QStringList &ids,
   for (int j = 0; j < n; j++) {
     auto &photo = book.assets.constFind(ids[j]).value();
     auto sz = photo.pixels;
+    QList<QRectF> faces =
+        protectFaces ? cachedDetectFaces(ids[j], photo.proxy) : QList<QRectF>{};
     for (int i = 0; i < n; i++) {
       auto r = layout.boxes[i];
       double fit = double(sz.width()) / sz.height() * r.height() / r.width();
       double loss = 1 - qMin(fit, 1 / fit);
       double ppi = 25400. * qMin(double(sz.width()) / r.width(),
                                  double(sz.height()) / r.height());
+      double foldPenalty = 0;
+      if (protectFaces && !faces.isEmpty() && fold > 0 && r.left() < fold &&
+          r.right() >= fold) {
+        Frame probe{ids[j], r};
+        if (!positionFaces(probe, sz, faces, fold))
+          foldPenalty = 2.5;
+      }
       penalties[i][j] = loss * loss * 2 + .025 * qAbs(i - j) +
-                        .4 * qMax(0., 1 - ppi / 250) +
+                        .4 * qMax(0., 1 - ppi / 250) + foldPenalty +
                         (photo.featured() ? 1.2 * (1 - area(r) / largest) : 0);
     }
   }
@@ -137,8 +147,8 @@ Choice match(const Book &book, const QStringList &ids,
     result.assignment.prepend(last[mask]);
   return result;
 }
-void apply(Spread &sheet, const Choice &best, const QList<Frame> &frames,
-           int theme) {
+void apply(const Book &book, Spread &sheet, const Choice &best,
+           const QList<Frame> &frames, int theme, bool protectFaces, int fold) {
   sheet.frames.clear();
   sheet.theme = theme;
   sheet.layout = best.layout.name;
@@ -148,6 +158,12 @@ void apply(Spread &sheet, const Choice &best, const QList<Frame> &frames,
     f.mask.clear();
     f.cell.reset();
     f.rect = best.layout.boxes[i];
+    if (protectFaces && !f.pinned && book.assets.contains(f.asset)) {
+      const auto &asset = book.assets.constFind(f.asset).value();
+      auto faces = cachedDetectFaces(f.asset, asset.proxy);
+      if (!faces.isEmpty())
+        positionFaces(f, asset.pixels, faces, fold);
+    }
     sheet.frames << f;
   }
 }
@@ -165,17 +181,18 @@ QList<Spread> Book::alternatives(int index, const WeddingOptions &o) const {
   QStringList ids;
   for (auto &f : s.frames)
     ids << f.asset;
+  const int fold = span(index) > width ? width : 0;
   QList<Choice> ranked;
   for (auto layout :
        weddingLayouts(span(index), height, ids.size(), span(index) == width,
                       o.panorama, !s.title.isEmpty() || !s.subtitle.isEmpty()))
-    ranked << match(*this, ids, layout);
+    ranked << match(*this, ids, layout, o.protectFaces, fold);
   std::stable_sort(ranked.begin(), ranked.end(),
                    [](auto &a, auto &b) { return a.cost < b.cost; });
   QList<Spread> result;
   for (auto &choice : ranked) {
     Spread next = s;
-    apply(next, choice, s.frames, o.theme);
+    apply(*this, next, choice, s.frames, o.theme, o.protectFaces, fold);
     result << next;
   }
   require(!result.empty(), "Select 1–4 photos on a cover or 1–6 on a spread.");
@@ -243,7 +260,7 @@ Book Book::wedding(const WeddingOptions &o) const {
         for (int k = 0; k < layouts.size(); k++) {
           auto &layout =
               layouts[(k + o.seed % layouts.size() + pos) % layouts.size()];
-          auto pick = match(*this, group, layout);
+          auto pick = match(*this, group, layout, o.protectFaces, width);
           double cost =
               dp[pos].cost + pick.cost + .24 * std::pow(n - o.density, 2) + .14;
           if (o.seed > 0) {
@@ -272,7 +289,7 @@ Book Book::wedding(const WeddingOptions &o) const {
       for (int j = step.from; j < end; j++)
         frames << Frame{ids[j]};
       Spread s;
-      apply(s, step.choice, frames, o.theme);
+      apply(*this, s, step.choice, frames, o.theme, o.protectFaces, width);
       chapter.prepend(s);
     }
     draft += chapter;

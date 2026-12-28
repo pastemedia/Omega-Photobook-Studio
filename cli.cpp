@@ -1,4 +1,5 @@
 #include "album.h"
+#include "proofing.h"
 int main(int argc, char **argv) {
   QGuiApplication app(argc, argv);
   auto a = app.arguments();
@@ -44,11 +45,16 @@ int main(int argc, char **argv) {
         path.endsWith(".pdf", Qt::CaseInsensitive) &&
         QFileInfo(path) != QFileInfo(a[2]))
       b.proof(path, preset == "proof-spreads");
+    else if (preset == "client-html" &&
+             path.endsWith(".html", Qt::CaseInsensitive) &&
+             QFileInfo(path) != QFileInfo(a[2]))
+      exportClientProofHtml(b, path, QFileInfo(a[2]).completeBaseName());
     else if (preset == "lab-spreads" || preset == "lab-pages")
       b.lab(path, 300, preset == "lab-pages");
     else
-      throw std::runtime_error("Use proof or proof-spreads with a PDF path, "
-                               "lab-pages or lab-spreads with a new directory");
+      throw std::runtime_error(
+          "Use proof or proof-spreads with a PDF path, client-html with an "
+          "HTML path, or lab-pages / lab-spreads with a new directory");
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();

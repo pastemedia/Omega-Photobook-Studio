@@ -1,5 +1,110 @@
 #include "production.h"
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QMutex>
+#include <QSettings>
 #include <lcms2.h>
+
+QString defaultCmykProfile() {
+  QString saved =
+      QSettings("Omega", "Photobook Studio").value("softProofIcc").toString();
+  if (!saved.isEmpty() && QFileInfo::exists(saved))
+    return saved;
+  const QString fallback = "/usr/share/color/icc/ghostscript/default_cmyk.icc";
+  if (QFileInfo::exists(fallback))
+    return fallback;
+  return {};
+}
+
+namespace {
+struct ProofCacheEntry {
+  cmsHPROFILE dst = nullptr;
+  cmsHTRANSFORM xform = nullptr;
+  QString desc;
+  ~ProofCacheEntry() {
+    if (xform)
+      cmsDeleteTransform(xform);
+    if (dst)
+      cmsCloseProfile(dst);
+  }
+};
+QString iccDescription(cmsHPROFILE profile) {
+  if (!profile)
+    return "CMYK Output Profile";
+  char buf[256] = {};
+  cmsUInt32Number n =
+      cmsGetProfileInfoASCII(profile, cmsInfoDescription, "en", "US", buf,
+                             sizeof(buf) - 1);
+  if (n > 0 && buf[0])
+    return QString::fromLatin1(buf).trimmed();
+  return "CMYK Output Profile";
+}
+} // namespace
+
+QImage softProofImage(const QImage &rgb, const QString &iccPath,
+                      bool gamutWarning, QString *profileDesc) {
+  if (rgb.isNull() || iccPath.isEmpty())
+    return rgb;
+  static QMutex mutex;
+  static QHash<QString, std::shared_ptr<ProofCacheEntry>> cache;
+  const QString key = iccPath + (gamutWarning ? "|G" : "|P");
+  std::shared_ptr<ProofCacheEntry> entry;
+  {
+    QMutexLocker lock(&mutex);
+    entry = cache.value(key);
+    if (!entry) {
+      QFile file(iccPath);
+      if (!file.open(QIODevice::ReadOnly) || file.size() <= 128 ||
+          file.size() > 32 * 1024 * 1024)
+        return rgb;
+      QByteArray bytes = file.readAll();
+      cmsHPROFILE src = cmsCreate_sRGBProfile();
+      cmsHPROFILE dst = cmsOpenProfileFromMem(bytes.data(), bytes.size());
+      if (!src || !dst || cmsGetColorSpace(dst) != cmsSigCmykData ||
+          cmsGetDeviceClass(dst) != cmsSigOutputClass) {
+        if (src)
+          cmsCloseProfile(src);
+        if (dst)
+          cmsCloseProfile(dst);
+        return rgb;
+      }
+      cmsUInt32Number flags =
+          cmsFLAGS_SOFTPROOFING | cmsFLAGS_BLACKPOINTCOMPENSATION;
+      if (gamutWarning) {
+        cmsUInt16Number alarm[cmsMAXCHANNELS] = {255 << 8, 0, 220 << 8};
+        cmsSetAlarmCodes(alarm);
+        flags |= cmsFLAGS_GAMUTCHECK;
+      }
+      cmsHTRANSFORM xf = cmsCreateProofingTransform(
+          src, TYPE_RGB_8, src, TYPE_RGB_8, dst, INTENT_RELATIVE_COLORIMETRIC,
+          INTENT_RELATIVE_COLORIMETRIC, flags);
+      cmsCloseProfile(src);
+      if (!xf) {
+        cmsCloseProfile(dst);
+        return rgb;
+      }
+      entry = std::make_shared<ProofCacheEntry>();
+      entry->dst = dst;
+      entry->xform = xf;
+      entry->desc = iccDescription(dst);
+      cache.insert(key, entry);
+    }
+  }
+  if (profileDesc)
+    *profileDesc = entry->desc;
+  QImage in = rgb.convertToFormat(QImage::Format_RGB888);
+  QImage out(in.size(), QImage::Format_RGB888);
+  if (out.isNull())
+    return rgb;
+  {
+    QMutexLocker lock(&mutex);
+    for (int y = 0; y < in.height(); ++y)
+      cmsDoTransform(entry->xform, in.constScanLine(y), out.scanLine(y),
+                     in.width());
+  }
+  return out;
+}
+
 int Binding::spine(const Book &b) const {
   int leaves = b.sheets.size() - 2;
   require(kind >= Perfect && kind <= Saddle && leaves >= 1 && caliper >= 0 &&
@@ -55,11 +160,13 @@ QJsonObject Binding::report(const Book &b) const {
       {"frontStart", wrap + b.width + 2 * hinge + s},
       {"dpi", 300},
       {"vectorText", vectorText},
-      {"kOnlyBlack", kOnlyBlack}};
+      {"kOnlyBlack", kOnlyBlack},
+      {"pdfX4", pdfX4}};
 }
 namespace {
 struct Conversion {
   QByteArray bytes;
+  QString desc;
   using Profile = std::unique_ptr<void, decltype(&cmsCloseProfile)>;
   Profile src{cmsCreate_sRGBProfile(), cmsCloseProfile},
       dst{nullptr, cmsCloseProfile};
@@ -75,6 +182,7 @@ struct Conversion {
     require(src && dst && cmsGetColorSpace(dst.get()) == cmsSigCmykData &&
                 cmsGetDeviceClass(dst.get()) == cmsSigOutputClass,
             "Requires a CMYK output profile");
+    desc = iccDescription(dst.get());
     transform.reset(cmsCreateTransform(
         src.get(), TYPE_RGB_8, dst.get(), TYPE_CMYK_8,
         INTENT_RELATIVE_COLORIMETRIC, cmsFLAGS_BLACKPOINTCOMPENSATION));
@@ -84,6 +192,25 @@ struct Conversion {
 QByteArray num(int n) { return QByteArray::number(n); }
 QByteArray flt(double v, int prec = 4) { return QByteArray::number(v, 'f', prec); }
 QByteArray pt(int um) { return QByteArray::number(um * 72. / 25400, 'f', 5); }
+QByteArray pdfStr(const QString &s) {
+  QString out = s;
+  out.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+  return "(" + out.toLatin1() + ")";
+}
+QByteArray xmlEsc(const QString &s) {
+  QString out = s;
+  out.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+  return out.toUtf8();
+}
+QByteArray spotFallbackCmyk(const QString &name) {
+  if (name == "Gold_Foil")
+    return "0.10 0.30 0.85 0.05";
+  if (name == "Silver_Foil")
+    return "0.20 0.15 0.15 0.10";
+  if (name == "Spot_UV")
+    return "0.35 0.00 0.10 0.00";
+  return "0 0 0 1";
+}
 bool isNeutralBlack(QColor c) {
   int mx = qMax(c.red(), qMax(c.green(), c.blue()));
   int mn = qMin(c.red(), qMin(c.green(), c.blue()));
@@ -140,7 +267,12 @@ void appendVectorOverlay(QByteArray &stream,
         stream += "h W n\n";
       }
     }
-    stream += cmykFillOp(vg.color, conv, kOnlyBlack);
+    if (!vg.spotName.isEmpty()) {
+      QByteArray sn = vg.spotName.toLatin1();
+      stream += "/GS_OP gs\n/CS_" + sn + " cs 1 scn\n";
+    } else {
+      stream += cmykFillOp(vg.color, conv, kOnlyBlack);
+    }
     for (int i = 0; i < mapped.elementCount(); ++i) {
       auto el = mapped.elementAt(i);
       if (el.type == QPainterPath::MoveToElement) {
@@ -164,11 +296,13 @@ void appendVectorOverlay(QByteArray &stream,
   }
   stream += "Q\n";
 }
-// Color-managed raster background + optional vector text outlines (K-only black).
-// Stream compressed page objects in order and only retain offsets for xref.
+// Color-managed raster background + vector text outlines (K-only black)
+// + optional PDF/X-4 OutputIntent/XMP metadata and spot /Separation plates.
 class Pdf {
   QFile out;
   QList<qint64> offsets;
+  bool x4 = false;
+  QByteArray fileId;
   void write(const QByteArray &data) {
     require(out.write(data) == data.size(), "PDF write failed");
   }
@@ -185,15 +319,65 @@ class Pdf {
   }
 
 public:
-  Pdf(QString path, int count, const Conversion &c) : out(path) {
+  Pdf(QString path, int count, const Conversion &c, bool pdfX4,
+      const QString &title)
+      : out(path), x4(pdfX4) {
     require(out.open(QIODevice::WriteOnly), "Cannot stage PDF");
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const QByteArray isoDate =
+        now.toString("yyyy-MM-ddTHH:mm:ssZ").toLatin1();
+    const QByteArray pdfDate =
+        ("D:" + now.toString("yyyyMMddHHmmss") + "Z").toLatin1();
+    fileId = QCryptographicHash::hash(
+                 (path + now.toString(Qt::ISODateWithMs) + c.desc).toUtf8(),
+                 QCryptographicHash::Md5)
+                 .toHex();
+    const int pageBase = x4 ? 6 : 4;
     write("%PDF-1.6\n%\xe2\xe3\xcf\xd3\n");
-    object("<< /Type /Catalog /Pages 2 0 R >>");
+    if (x4) {
+      QByteArray desc = pdfStr(c.desc);
+      object("<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /OutputIntents "
+             "[ << /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier " +
+             desc + " /RegistryName (http://www.color.org) /Info " + desc +
+             " /DestOutputProfile 3 0 R >> ] >>");
+    } else {
+      object("<< /Type /Catalog /Pages 2 0 R >>");
+    }
     QByteArray kids;
     for (int i = 0; i < count; i++)
-      kids += num(4 + i * 3) + " 0 R ";
+      kids += num(pageBase + i * 3) + " 0 R ";
     object("<< /Type /Pages /Count " + num(count) + " /Kids [" + kids + "] >>");
     stream("/N 4 /Alternate /DeviceCMYK", c.bytes);
+    if (x4) {
+      QByteArray xmp =
+          "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
+          "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+          "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+          "<rdf:Description rdf:about=\"\""
+          " xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\""
+          " xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\""
+          " xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\""
+          " xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+          "<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>"
+          "<xmp:CreatorTool>Omega Photobook Studio</xmp:CreatorTool>"
+          "<xmp:CreateDate>" +
+          isoDate +
+          "</xmp:CreateDate>"
+          "<xmp:ModifyDate>" +
+          isoDate +
+          "</xmp:ModifyDate>"
+          "<pdf:Trapped>False</pdf:Trapped>"
+          "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" +
+          xmlEsc(title) +
+          "</rdf:li></rdf:Alt></dc:title>"
+          "</rdf:Description></rdf:RDF></x:xmpmeta>\n"
+          "<?xpacket end=\"w\"?>";
+      stream("/Type /Metadata /Subtype /XML", xmp);
+      object("<< /Title " + pdfStr(title) +
+             " /Creator (Omega Photobook Studio) /CreationDate (" + pdfDate +
+             ") /ModDate (" + pdfDate +
+             ") /Trapped /False /GTS_PDFXVersion (PDF/X-4) >>");
+    }
   }
   void page(QImage &rgb, int width, int height, int bleed,
             const Conversion &c, const QList<VectorGlyphPath> &overlay,
@@ -203,11 +387,30 @@ public:
     double hPt = (height + 2 * bleed) * 72.0 / 25400.0;
     QRectF clipPt(bleed * 72.0 / 25400.0, bleed * 72.0 / 25400.0,
                   width * 72.0 / 25400.0, height * 72.0 / 25400.0);
+    QStringList spots;
+    for (const auto &vg : overlay)
+      if (!vg.spotName.isEmpty() && !spots.contains(vg.spotName))
+        spots << vg.spotName;
+    QByteArray extraRes;
+    if (!spots.isEmpty()) {
+      extraRes += " /ColorSpace <<";
+      for (const auto &s : spots) {
+        QByteArray sn = s.toLatin1();
+        extraRes += " /CS_" + sn + " [/Separation /" + sn +
+                    " /DeviceCMYK << /FunctionType 2 /Domain [0 1] "
+                    "/C0 [0 0 0 0] /C1 [" +
+                    spotFallbackCmyk(s) + "] /N 1 >>]";
+      }
+      extraRes +=
+          " >> /ExtGState << /GS_OP << /Type /ExtGState /OP true /op true "
+          "/OPM 1 >> >>";
+    }
     QByteArray box = "[0 0 " + w + " " + h + "]";
     object("<< /Type /Page /Parent 2 0 R /MediaBox " + box + " /BleedBox " +
            box + " /TrimBox [" + m + " " + m + " " + pt(width + bleed) + " " +
            pt(height + bleed) + "] /Resources << /XObject << /Im " +
-           num(id + 2) + " 0 R >> >> /Contents " + num(id + 1) + " 0 R >>");
+           num(id + 2) + " 0 R >>" + extraRes + " >> /Contents " +
+           num(id + 1) + " 0 R >>");
     QByteArray content = "q " + w + " 0 0 " + h + " 0 0 cm /Im Do Q\n";
     if (!overlay.isEmpty()) {
       appendVectorOverlay(content, overlay, clipPt, hPt, c, kOnlyBlack);
@@ -240,8 +443,11 @@ public:
     write("xref\n0 " + size + "\n0000000000 65535 f \n");
     for (auto off : offsets)
       write(QByteArray::number(off).rightJustified(10, '0') + " 00000 n \n");
-    write("trailer\n<< /Size " + size + " /Root 1 0 R >>\nstartxref\n" +
-          QByteArray::number(at) + "\n%%EOF\n");
+    QByteArray infoRef = x4 ? " /Info 5 0 R /ID [<" + fileId + "> <" + fileId +
+                                  ">]"
+                            : "";
+    write("trailer\n<< /Size " + size + " /Root 1 0 R" + infoRef +
+          " >>\nstartxref\n" + QByteArray::number(at) + "\n%%EOF\n");
     require(out.flush(), "Cannot flush PDF");
     out.close();
   }
@@ -259,8 +465,13 @@ void exportPress(const Book &b, const Binding &spec, QString icc, QString dir,
   int bleed = spec.bleed, spine = spec.spine(b), wrap = spec.wrap;
   bool pairs = spec.kind == Binding::Layflat;
   int count = (b.pages() - 2) / (pairs ? 2 : 1);
-  Pdf cover(stage.filePath("cover.pdf"), 1, c),
-      inside(stage.filePath("interior.pdf"), count, c);
+  const QString jobTitle =
+      spec.spineTitle.isEmpty() ? "Omega Photobook" : spec.spineTitle;
+  Pdf cover(stage.filePath("cover.pdf"), 1, c, spec.pdfX4,
+            jobTitle + " — Cover"),
+      inside(stage.filePath("interior.pdf"), count, c, spec.pdfX4,
+             jobTitle + " — Interior");
+  QStringList usedSpots;
   for (int k = 0; k <= count; k++) {
     require(!progress || progress(k, count + 1), "Export cancelled.");
     int w = k ? b.width * (pairs ? 2 : 1) : spec.coverWidth(b),
@@ -277,6 +488,8 @@ void exportPress(const Book &b, const Binding &spec, QString icc, QString dir,
       for (auto &vg : items) {
         vg.transform = vg.transform * xf;
         vg.clip = clip.isValid() ? (xf.mapRect(vg.clip) & clip) : xf.mapRect(vg.clip);
+        if (!vg.spotName.isEmpty() && !usedSpots.contains(vg.spotName))
+          usedSpots << vg.spotName;
         overlay.append(vg);
       }
     };
@@ -359,6 +572,8 @@ void exportPress(const Book &b, const Binding &spec, QString icc, QString dir,
   cover.finish();
   inside.finish();
   report["iccSHA256"] = digest(c.bytes);
+  report["outputIntent"] = c.desc;
+  report["spotPlates"] = QJsonArray::fromStringList(usedSpots);
   report["intent"] = "relative colorimetric + black point compensation";
   report["interiorMode"] = pairs ? "spreads" : "single pages";
   report["bleedMethod"] = "edge extension";

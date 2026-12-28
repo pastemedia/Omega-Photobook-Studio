@@ -167,16 +167,21 @@ void Book::save(QString path) const {
     for (auto &e : s.elements)
       if (e.type == 8)
         version = 8;
-    for (auto &e : s.elements)
-      items.append(
-          QJsonObject{{"type", e.type},
-                      {"motif", e.motif},
-                      {"rect", QJsonArray{e.rect.x(), e.rect.y(),
-                                          e.rect.width(), e.rect.height()}},
-                      {"text", e.text},
-                      {"color", e.color.name()},
-                      {"points", e.points},
-                      {"fade", alpha(e.fade)}});
+    for (auto &e : s.elements) {
+      if (e.spotFinish > 0)
+        version = qMax(version, 9);
+      QJsonObject item{{"type", e.type},
+                       {"motif", e.motif},
+                       {"rect", QJsonArray{e.rect.x(), e.rect.y(),
+                                           e.rect.width(), e.rect.height()}},
+                       {"text", e.text},
+                       {"color", e.color.name()},
+                       {"points", e.points},
+                       {"fade", alpha(e.fade)}};
+      if (e.spotFinish > 0)
+        item.insert("spotFinish", e.spotFinish);
+      items.append(item);
+    }
     for (auto &f : s.frames) {
       QJsonObject frame{{"id", f.id},
                         {"asset", f.asset},
@@ -189,8 +194,14 @@ void Book::save(QString path) const {
                         {"fade", alpha(f.fade)},
                         {"pinned", f.pinned}};
       if (f.trim.style) {
-        version = 8;
+        version = qMax(version, 8);
         frame.insert("trim", decoration(f.trim));
+      }
+      if (f.tone.active()) {
+        version = qMax(version, 9);
+        frame.insert("tone", QJsonArray{f.tone.exposure, f.tone.contrast,
+                                        f.tone.warmth, f.tone.saturation,
+                                        f.tone.monochrome});
       }
       if (!f.mask.isEmpty()) {
         version = qMax(version, 7);
@@ -211,21 +222,28 @@ void Book::save(QString path) const {
       }
       frames.append(frame);
     }
-    pages.append(QJsonObject{{"id", s.id},
-                             {"title", s.title},
-                             {"layout", s.layout},
-                             {"reflow", s.reflow},
-                             {"layoutPriority", int(s.priority)},
-                             {"elements", items},
-                             {"editing", metadata(s)},
-                             {"titleFade", alpha(s.titleFade)},
-                             {"theme", s.theme},
-                             {"paper", decoration(s.paper)},
-                             {"texture", decoration(s.texture)},
-                             {"border", decoration(s.border)},
-                             {"subtitle", s.subtitle},
-                             {"locked", s.locked},
-                             {"frames", frames}});
+    QJsonObject page{{"id", s.id},
+                     {"title", s.title},
+                     {"layout", s.layout},
+                     {"reflow", s.reflow},
+                     {"layoutPriority", int(s.priority)},
+                     {"elements", items},
+                     {"editing", metadata(s)},
+                     {"titleFade", alpha(s.titleFade)},
+                     {"theme", s.theme},
+                     {"paper", decoration(s.paper)},
+                     {"texture", decoration(s.texture)},
+                     {"border", decoration(s.border)},
+                     {"subtitle", s.subtitle},
+                     {"locked", s.locked},
+                     {"frames", frames}};
+    if (!s.review.empty()) {
+      version = qMax(version, 9);
+      page.insert("review", QJsonObject{{"status", s.review.status},
+                                        {"comment", s.review.comment},
+                                        {"author", s.review.author}});
+    }
+    pages.append(page);
   }
   qint64 total = 0;
   for (auto &key : order) {
@@ -331,7 +349,7 @@ Book Book::open(QString path) {
   b.width = obj["widthUm"].toInt();
   b.height = obj["heightUm"].toInt();
   int version = obj["version"].toInt();
-  require((version >= 1 && version <= 8) && b.width >= 50000 &&
+  require((version >= 1 && version <= 9) && b.width >= 50000 &&
               b.width <= 600000 && b.height >= 50000 && b.height <= 600000 &&
               obj["library"].isArray(),
           "Unsupported book");
@@ -402,6 +420,13 @@ Book Book::open(QString path) {
       s.texture = readDecor(o.value("texture"));
       s.border = readDecor(o.value("border"));
     }
+    if (version >= 9 && o.contains("review")) {
+      auto rv = o["review"].toObject();
+      QString status = rv["status"].toString();
+      require(status.isEmpty() || status == "approved" || status == "changes",
+              "Invalid review status");
+      s.review = {status, rv["comment"].toString(), rv["author"].toString()};
+    }
     if (version >= 3) {
       s.titleFade = fade(o["titleFade"]);
       require(o["elements"].isArray(), "Invalid elements");
@@ -418,6 +443,11 @@ Book Book::open(QString path) {
             a["points"].toDouble(), fade(a["fade"])});
         if (version >= 8)
           s.elements.last().motif = a["motif"].toInt();
+        if (version >= 9 && a.contains("spotFinish")) {
+          int sf = a["spotFinish"].toInt(-1);
+          require(sf >= 0 && sf <= 3, "Invalid spot finish");
+          s.elements.last().spotFinish = sf;
+        }
       }
     }
     for (auto value : o["frames"].toArray()) {
@@ -437,6 +467,18 @@ Book Book::open(QString path) {
         s.frames.last().fade = fade(a["fade"]);
       if (version >= 8)
         s.frames.last().trim = readDecor(a.value("trim"));
+      if (version >= 9 && a.contains("tone")) {
+        auto t = a["tone"].toArray();
+        require(t.size() == 5 && t[4].isBool(), "Invalid tone adjustment");
+        ToneAdjust adj{t[0].toDouble(999), t[1].toInt(999), t[2].toInt(999),
+                       t[3].toInt(999), t[4].toBool()};
+        require(adj.exposure >= -2.0 && adj.exposure <= 2.0 &&
+                    adj.contrast >= -100 && adj.contrast <= 100 &&
+                    adj.warmth >= -100 && adj.warmth <= 100 &&
+                    adj.saturation >= -100 && adj.saturation <= 100,
+                "Tone adjustment out of range");
+        s.frames.last().tone = adj;
+      }
       if (version >= 7 && a.contains("mask")) {
         auto points = a["mask"].toArray();
         require(points.size() >= 3 && points.size() <= 400,

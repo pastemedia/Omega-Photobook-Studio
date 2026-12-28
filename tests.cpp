@@ -1,4 +1,7 @@
 #include "album.h"
+#include "lab_presets.h"
+#include "proofing.h"
+#include <cstring>
 int main(int argc, char **argv) {
   QGuiApplication app(argc, argv);
   try {
@@ -155,6 +158,157 @@ int main(int argc, char **argv) {
       missingFailed = true;
     }
     require(missingFailed, "Missing linked file fails cleanly");
+
+    // 1. Non-destructive ToneAdjust + v9 round-trip
+    QImage sample(40, 40, QImage::Format_RGB32);
+    sample.fill(QColor(180, 90, 60));
+    QImage brightened = applyTone(sample, {1.0, 0, 0, 0, false});
+    require(qRed(brightened.pixel(10, 10)) > 240, "Exposure brighten");
+    QImage mono = applyTone(sample, {0.0, 0, 0, 0, true});
+    QRgb mp = mono.pixel(10, 10);
+    require(qAbs(qRed(mp) - qGreen(mp)) <= 1 && qAbs(qGreen(mp) - qBlue(mp)) <= 1,
+            "Monochrome desaturate");
+    reopened.sheets[1].frames[0].tone = {0.5, 15, 20, -10, true};
+    reopened.sheets[1].elements.append(
+        Element{0, {5000, 5000, 60000, 15000}, "Foil", QColor("#c89b3c"), 16});
+    reopened.sheets[1].elements.last().spotFinish = int(SpotFinish::GoldFoil);
+    reopened.sheets[1].review = {"changes", "Warm up left photo", "Ananya"};
+    QString v9Path = tmp.filePath("v9.ophoto");
+    reopened.save(v9Path);
+    auto v9 = Book::open(v9Path);
+    require(v9.sheets[1].frames[0].tone == reopened.sheets[1].frames[0].tone,
+            "Tone v9 round-trip");
+    require(v9.sheets[1].elements.last().spotFinish ==
+                int(SpotFinish::GoldFoil),
+            "SpotFinish v9 round-trip");
+    require(v9.sheets[1].review.status == "changes" &&
+                v9.sheets[1].review.comment == "Warm up left photo" &&
+                v9.sheets[1].review.author == "Ananya",
+            "Client review v9 round-trip");
+
+    // 2. Client proofing HTML export + JSON review import
+    QString htmlPath = tmp.filePath("client-proof.html");
+    exportClientProofHtml(v9, htmlPath, "Ananya & Rohan", 640);
+    QFile htmlFile(htmlPath);
+    require(htmlFile.open(QIODevice::ReadOnly), "Open client HTML");
+    QByteArray html = htmlFile.readAll();
+    require(html.contains("data:image/jpeg;base64,") &&
+                html.contains("omega-client-review-v1") &&
+                html.contains("Download review notes (.json)"),
+            "Client proofing HTML content");
+    QString reviewJson = tmp.filePath("review.json");
+    QFile rf(reviewJson);
+    require(rf.open(QIODevice::WriteOnly), "Write review JSON");
+    QJsonArray rSpreads;
+    rSpreads.append(QJsonObject{{"id", v9.sheets[0].id},
+                                {"index", 0},
+                                {"status", "approved"},
+                                {"comment", "Love the cover!"}});
+    rSpreads.append(QJsonObject{{"id", v9.sheets[1].id},
+                                {"index", 1},
+                                {"status", "changes"},
+                                {"comment", "Slightly brighter"}});
+    rf.write(QJsonDocument(QJsonObject{{"format", "omega-client-review-v1"},
+                                       {"client", "Rohan"},
+                                       {"spreads", rSpreads}})
+                 .toJson());
+    rf.close();
+    auto rsum = importClientReviewJson(v9, reviewJson);
+    require(rsum.matched == 2 && rsum.approved == 1 && rsum.changes == 1 &&
+                rsum.comments == 2 &&
+                v9.sheets[0].review.status == "approved" &&
+                v9.sheets[1].review.comment == "Slightly brighter",
+            "Import client review JSON");
+
+    // 3. Synthetic uncompressed 16-bit Bayer CFA Adobe DNG RAW decode
+    {
+      const quint16 rw = 64, rh = 48;
+      QByteArray dng;
+      auto putU16 = [&](quint16 v) {
+        dng.append(char(v & 0xff));
+        dng.append(char((v >> 8) & 0xff));
+      };
+      auto putU32 = [&](quint32 v) {
+        dng.append(char(v & 0xff));
+        dng.append(char((v >> 8) & 0xff));
+        dng.append(char((v >> 16) & 0xff));
+        dng.append(char((v >> 24) & 0xff));
+      };
+      auto entry = [&](quint16 tag, quint16 type, quint32 count,
+                       quint32 val) {
+        putU16(tag);
+        putU16(type);
+        putU32(count);
+        putU32(val);
+      };
+      const quint16 numEntries = 14;
+      const quint32 ifdOff = 8;
+      const quint32 nextIfd = 0;
+      const quint32 extraOff = ifdOff + 2 + numEntries * 12 + 4;
+      // Extra data: CFAPattern (4), ColorMatrix1 (9 rationals = 72), BlackLevel (4), WhiteLevel (4)
+      const quint32 cmOff = extraOff;
+      const quint32 stripOff = cmOff + 72;
+      dng.append("II", 2);
+      putU16(42);
+      putU32(ifdOff);
+      putU16(numEntries);
+      entry(0x00FE, 4, 1, 0);          // NewSubfileType = 0 (full)
+      entry(0x0100, 4, 1, rw);         // ImageWidth
+      entry(0x0101, 4, 1, rh);         // ImageLength
+      entry(0x0102, 3, 1, 16);         // BitsPerSample = 16
+      entry(0x0103, 3, 1, 1);          // Compression = none
+      entry(0x0106, 3, 1, 32803);      // Photometric = CFA
+      entry(0x0111, 4, 1, stripOff);   // StripOffsets
+      entry(0x0115, 3, 1, 1);          // SamplesPerPixel = 1
+      entry(0x0116, 4, 1, rh);         // RowsPerStrip
+      entry(0x0117, 4, 1, rw * rh * 2);// StripByteCounts
+      entry(0x828D, 3, 2, 0x00020002); // CFARepeatPatternDim = {2, 2}
+      entry(0x828E, 1, 4, 0x02010100); // CFAPattern = RGGB (0,1,1,2)
+      entry(0xC612, 1, 4, 0x00000401); // DNGVersion = 1.4.0.0
+      entry(0xC621, 10, 9, cmOff);     // ColorMatrix1 (identity)
+      putU32(nextIfd);
+      qint32 cm[9] = {10000, 0, 0, 0, 10000, 0, 0, 0, 10000};
+      for (int k = 0; k < 9; ++k) {
+        putU32(quint32(cm[k]));
+        putU32(10000);
+      }
+      for (int y = 0; y < rh; ++y)
+        for (int x = 0; x < rw; ++x)
+          putU16(quint16(((y % 2 == 0 && x % 2 == 0) ? 18000 : 12000) +
+                         (x * 120)));
+      QString dngPath = tmp.filePath("sample.dng");
+      QFile df(dngPath);
+      require(df.open(QIODevice::WriteOnly) && df.write(dng) == dng.size(),
+              "Write synthetic DNG");
+      df.close();
+      Book rawBook;
+      QString rk = rawBook.addLinked(dngPath);
+      require(rawBook.assets.contains(rk) &&
+                  rawBook.assets[rk].pixels.width() == rw &&
+                  rawBook.assets[rk].pixels.height() == rh &&
+                  !rawBook.assets[rk].proxy.isNull(),
+              "Synthetic DNG RAW decode via LibRaw");
+    }
+
+    // 4. Lab presets catalog validation
+    const auto &presets = labPresets();
+    require(presets.size() >= 10, "Expected >=10 preloaded lab presets");
+    for (const auto &p : presets) {
+      Book lb;
+      lb.width = p.widthUm;
+      lb.height = p.heightUm;
+      lb.margin = p.marginUm;
+      Binding spec;
+      spec.kind = p.kind;
+      spec.caliper = p.caliperUm;
+      spec.block = p.blockUm;
+      spec.board = p.boardUm;
+      spec.hinge = p.hingeUm;
+      spec.wrap = p.wrapUm;
+      spec.bleed = p.bleedUm;
+      require(spec.spine(lb) >= 0 && lb.margin * 2 < qMin(lb.width, lb.height),
+              "Invalid lab preset: " + p.name);
+    }
     return 0;
   } catch (std::exception &e) {
     qCritical() << e.what();
