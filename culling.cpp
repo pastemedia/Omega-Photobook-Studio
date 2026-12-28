@@ -145,7 +145,8 @@ Features measure(const Asset &a, PhotoReview &r) {
     r.lowDetail = true;
   } else {
     r.sharpness = std::sqrt(lap / n);
-    r.soft = r.sharpness < 8 && lap / grad < .12;
+    r.soft = (r.sharpness < 8 && lap / grad < .18) ||
+             (r.sharpness < 4.5 && lap / grad < .45);
   }
   return f;
 }

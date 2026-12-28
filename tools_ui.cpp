@@ -1,6 +1,7 @@
 #include "tools_ui.h"
 #include "grid_preview.h"
 #include "masonry.h"
+#include "workspace_style.h"
 #include <QtWidgets>
 namespace {
 void finish(QDialog &d, QLayout &l) {
@@ -119,21 +120,37 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   bool pair = b.span(i) > b.width;
   QDialog d(parent);
   d.setWindowTitle("Photo layouts");
+  bool dark = studioDark(parent);
   QVBoxLayout box(&d);
-  d.setStyleSheet(R"(
- QTabBar::tab{padding:10px 26px;background:#e6eee9;color:#214e43;border-bottom:3px solid transparent}
- QTabBar::tab:selected{background:white;color:#164f40;border-bottom:3px solid #197b60;font-weight:bold}
- QTabBar::tab:disabled{color:#98aaa1}
- QSpinBox,QDoubleSpinBox{padding:6px;background:white;color:#163e36;border:1px solid #cedbd5;border-radius:4px}
- QDialog{background:#f8f8f5;color:#203931}
- QLabel{color:#244b43;padding:5px;}
- QListWidget{background:#f8f8f5;border:none;padding:2px}
- QListWidget::item{background:white;border:1px solid #d9e3de;border-radius:7px;color:#284138;padding:5px;margin:3px}
- QListWidget::item:selected{background:#d9eee3;border:2px solid #1e7358;color:#15382c}
- QComboBox{padding:7px;background:#fff;color:#1b4037;border:1px solid #d0ddd7;border-radius:4px}
- QPushButton{padding:8px 20px;border-radius:5px;background:#1c5147;color:white}
- QPushButton:disabled{background:#acbdb7}
- )");
+  QString css = R"(
+ QTabBar::tab{padding:10px 26px;background:TAB_BG;color:INK;border-bottom:3px solid transparent}
+ QTabBar::tab:selected{background:SURFACE;color:ACCENT;border-bottom:3px solid ACCENT_LINE;font-weight:bold}
+ QTabBar::tab:disabled{color:MUTED}
+ QSpinBox,QDoubleSpinBox{padding:6px;background:SURFACE;color:INK;border:1px solid BORDER;border-radius:4px}
+ QDialog{background:BG;color:INK}
+ QLabel{color:INK;padding:5px;}
+ QListWidget{background:BG;border:none;padding:2px;color:INK}
+ QListWidget::item{background:SURFACE;border:1px solid BORDER;border-radius:7px;color:INK;padding:5px;margin:3px}
+ QListWidget::item:hover{background:HOVER;color:INK}
+ QListWidget::item:selected{background:SEL_BG;border:2px solid ACCENT_LINE;color:SEL_FG}
+ QComboBox{padding:7px;background:SURFACE;color:INK;border:1px solid BORDER;border-radius:4px}
+ QPushButton{padding:8px 20px;border-radius:5px;background:#1c5147;color:white;border:1px solid #1c5147}
+ QPushButton:hover{background:#236759;color:white}
+ QPushButton:disabled{background:DIS_BG;color:DIS_FG;border:1px solid BORDER}
+ )";
+  d.setStyleSheet(css.replace("SURFACE", dark ? "#202e39" : "#ffffff")
+                      .replace("BG", dark ? "#16222e" : "#f8f8f5")
+                      .replace("TAB_BG", dark ? "#1f2e3a" : "#e6eee9")
+                      .replace("BORDER", dark ? "#394957" : "#cedbd5")
+                      .replace("HOVER", dark ? "#2a3f4e" : "#e6f4ee")
+                      .replace("SEL_BG", dark ? "#17453f" : "#d9eee3")
+                      .replace("SEL_FG", dark ? "#e7f7f2" : "#15382c")
+                      .replace("ACCENT_LINE", dark ? "#75dec5" : "#197b60")
+                      .replace("ACCENT", dark ? "#75dec5" : "#164f40")
+                      .replace("MUTED", dark ? "#6f828d" : "#98aaa1")
+                      .replace("DIS_BG", dark ? "#22303b" : "#acbdb7")
+                      .replace("DIS_FG", dark ? "#728691" : "#f1f5f7")
+                      .replace("INK", dark ? "#e3edf1" : "#203931"));
   box.addWidget(new QLabel("<b>PHOTO LAYOUTS</b> &nbsp; / &nbsp; Choose a "
                            "page, photo source and arrangement"));
   QTabBar mode;
@@ -172,17 +189,22 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   list.setMovement(QListView::Static);
   list.setIconSize({140, 92});
   list.setGridSize({172, 136});
-  list.setMinimumSize(730, 445);
+  bool compact = d.screen() && d.screen()->availableGeometry().height() < 800;
+  list.setMinimumSize(compact ? 680 : 730, compact ? 340 : 445);
   box.addWidget(&list);
   auto palette = new QWidget;
   auto styles = new QGridLayout(palette);
   styles->setContentsMargins(0, 0, 0, 0);
   QButtonGroup choices;
   palette->setStyleSheet(
-      "QToolButton{background:white;color:#274a42;border:1px solid "
-      "#ccdcd5;border-radius:6px;padding:5px} "
-      "QToolButton:checked{background:#d5ede2;border:2px solid #16765b} "
-      "QToolButton:hover{background:#e6f4ee}");
+      dark ? "QToolButton{background:#202e39;color:#e3edf1;border:1px solid "
+             "#394957;border-radius:6px;padding:5px} "
+             "QToolButton:checked{background:#17453f;border:2px solid #75dec5} "
+             "QToolButton:hover{background:#2a3f4e}"
+           : "QToolButton{background:white;color:#274a42;border:1px solid "
+             "#ccdcd5;border-radius:6px;padding:5px} "
+             "QToolButton:checked{background:#d5ede2;border:2px solid #16765b} "
+             "QToolButton:hover{background:#e6f4ee}");
   for (int k = 1; k < gridNames.size(); ++k) {
     auto button = new QToolButton;
     button->setText(gridNames[k]);
@@ -202,7 +224,7 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
       Frame f;
       f.rect = tile.rect;
       f.mask = tile.mask;
-      p.setBrush(QColor("#287263"));
+      p.setBrush(QColor(dark ? "#5fd0b4" : "#287263"));
       p.drawPolygon(f.outline());
     }
     p.end();
@@ -225,8 +247,11 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   auto reset = new QPushButton("Reset");
   for (auto button : {undo, reset}) {
     button->setAutoDefault(false);
-    button->setStyleSheet("QPushButton{padding:6px;background:#e5efe9;color:#"
-                          "145343} QPushButton:disabled{color:#8a9c93}");
+    button->setStyleSheet(
+        dark ? "QPushButton{padding:6px;background:#253643;color:#e3edf1;"
+               "border:1px solid #394957} QPushButton:disabled{color:#728691}"
+             : "QPushButton{padding:6px;background:#e5efe9;color:#145343} "
+               "QPushButton:disabled{color:#8a9c93}");
     editRow->addWidget(button);
   }
   undo->setShortcut(QKeySequence::Undo);
@@ -263,9 +288,11 @@ bool layoutPicker(QWidget *parent, Book &b, int i, QStringList keys,
   hero->setAccessibleName("Full spread photograph");
   row.addWidget(hero);
   auto preview = new GridPreview;
-  preview->setMinimumSize(704, 332);
+  preview->setMinimumSize(compact ? 640 : 704, compact ? 260 : 332);
   preview->setAlignment(Qt::AlignCenter);
-  preview->setStyleSheet("background:#e2ebe6;border-radius:8px;color:#365c54");
+  preview->setStyleSheet(
+      dark ? "background:#263643;border-radius:8px;color:#cfe0e8"
+           : "background:#e2ebe6;border-radius:8px;color:#365c54");
   box.addWidget(preview, 1);
   QList<Frame> available;
   auto custom = [&] {
@@ -621,16 +648,26 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
                           : photo ? frame + 1
                                   : 0),
           "Unlock the layer first.");
-  d.setStyleSheet("QDialog{background:#f6f8f5;} QGroupBox{border:1px solid "
-                  "#cadbd3;border-radius:6px;margin-top:12px;padding-top:12px;"
-                  "color:#205345;font-weight:bold;} "
-                  "QGroupBox::title{subcontrol-origin:margin;left:10px;} "
-                  "QTextEdit,QSpinBox,QDoubleSpinBox,QComboBox{color:#"
-                  "173f36;background:white;border:1px solid "
-                  "#cddbd6;border-radius:4px;padding:4px;} "
-                  "QLabel,QCheckBox{color:#244b41;padding:2px;} "
-                  "QPushButton{background:#1c5447;color:white;padding:7px "
-                  "15px;border-radius:5px;}");
+  bool dark = studioDark(parent);
+  d.setStyleSheet(
+      dark ? "QDialog{background:#16222e;color:#e3edf1;} QGroupBox{border:1px solid "
+             "#394957;border-radius:6px;margin-top:12px;padding-top:12px;"
+             "color:#75dec5;font-weight:bold;} "
+             "QGroupBox::title{subcontrol-origin:margin;left:10px;} "
+             "QTextEdit,QSpinBox,QDoubleSpinBox,QComboBox{color:#e3edf1;"
+             "background:#202e39;border:1px solid #394957;border-radius:4px;padding:4px;} "
+             "QLabel,QCheckBox{color:#e3edf1;padding:2px;} "
+             "QPushButton{background:#1c5447;color:white;border:1px solid #1c5447;"
+             "padding:7px 15px;border-radius:5px;}"
+           : "QDialog{background:#f6f8f5;} QGroupBox{border:1px solid "
+             "#cadbd3;border-radius:6px;margin-top:12px;padding-top:12px;"
+             "color:#205345;font-weight:bold;} "
+             "QGroupBox::title{subcontrol-origin:margin;left:10px;} "
+             "QTextEdit,QSpinBox,QDoubleSpinBox,QComboBox{color:#173f36;"
+             "background:white;border:1px solid #cddbd6;border-radius:4px;padding:4px;} "
+             "QLabel,QCheckBox{color:#244b41;padding:2px;} "
+             "QPushButton{background:#1c5447;color:white;padding:7px "
+             "15px;border-radius:5px;}");
   QHBoxLayout columns(&d);
   QFormLayout form;
   columns.addLayout(&form);
@@ -672,8 +709,11 @@ bool properties(QWidget *parent, Book &b, int i, int frame, int element,
       auto btn = new QPushButton(label);
       btn->setFocusPolicy(Qt::NoFocus);
       btn->setStyleSheet(
-          "QPushButton{padding:5px 8px;background:#e0ede7;color:#184638;} "
-          "QPushButton:hover{background:#b8dace;}");
+          dark ? "QPushButton{padding:5px 8px;background:#253643;color:#e3edf1;"
+                 "border:1px solid #394957;} "
+                 "QPushButton:hover{background:#17453f;color:#75dec5;}"
+               : "QPushButton{padding:5px 8px;background:#e0ede7;color:#184638;} "
+                 "QPushButton:hover{background:#b8dace;}");
       auto font = btn->font();
       font.setBold(label == "B");
       font.setItalic(label == "I");

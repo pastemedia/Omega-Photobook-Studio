@@ -1,5 +1,6 @@
 #include "culling.h"
 #include "photo_detail.h"
+#include "workspace_style.h"
 #include <QtWidgets>
 
 namespace {
@@ -31,10 +32,14 @@ public:
     p.drawImage(target, image);
   }
 };
+bool lowRes(const Asset &a) {
+  return qMax(a.pixels.width(), a.pixels.height()) < 1000 ||
+         qint64(a.pixels.width()) * a.pixels.height() < 500000;
+}
 QString flag(Pick p) {
   return p == Pick::Keep ? "Keep" : p == Pick::Reject ? "Reject" : "Unmarked";
 }
-QString findings(const PhotoReview &r) {
+QString findings(const PhotoReview &r, const Asset &a) {
   QStringList labels;
   if (!r.match.isEmpty())
     labels << "Similar";
@@ -42,6 +47,8 @@ QString findings(const PhotoReview &r) {
     labels << "Soft";
   if (r.lowDetail)
     labels << "Low detail";
+  if (lowRes(a))
+    labels << "Low res";
   if (r.protectedPhoto)
     labels << "Protected";
   return labels.isEmpty() ? "Clear" : labels.join(" · ");
@@ -65,19 +72,32 @@ bool photoManager(QWidget *parent, Book &draft) {
   QDialog d(parent);
   d.setWindowTitle("Photo review");
   d.setObjectName("photoReview");
-  d.resize(QSize(1170, 760).boundedTo(d.screen()->availableGeometry().size()));
-  d.setStyleSheet(R"(
- QDialog{background:#f3f6f8;color:#1c3441}
- QLabel{color:#223d49;padding:3px}
+  d.resize(fitDialogSize(&d, {1170, 760}));
+  bool dark = studioDark(parent);
+  QString css = R"(
+ QDialog{background:BG;color:INK}
+ QLabel{color:INK;padding:3px}
  QLabel#headline{font-size:19px;font-weight:700}
- QTableWidget{border:1px solid #d9e4e5;border-radius:7px;background:white;color:#203745;selection-background-color:#d2f1e9;selection-color:#103e37;outline:none}
- QHeaderView::section{padding:7px;background:#e4edee;color:#30525c;border:none;font-weight:bold}
- QPushButton{background:white;border-radius:6px;border:1px solid #ccd9de;color:#183943;padding:7px}
- QPushButton:hover,QPushButton:checked{background:#def3eb;border-color:#18826c}
- QPushButton#commit{background:#086e5e;color:white;padding:8px 18px;font-weight:bold}
- QPushButton#rate{color:#986010;padding:6px}
- QLineEdit,QComboBox{background:white;color:#203745;border-radius:5px;border:1px solid #ccd9de;padding:7px}
- )");
+ QTableWidget{border:1px solid BORDER;border-radius:7px;background:SURFACE;color:INK;selection-background-color:SEL_BG;selection-color:SEL_FG;outline:none}
+ QTableWidget::item:selected{background:SEL_BG;color:SEL_FG}
+ QHeaderView::section{padding:7px;background:HDR_BG;color:HDR_FG;border:none;font-weight:bold}
+ QPushButton{background:SURFACE;border-radius:6px;border:1px solid BORDER;color:INK;padding:7px}
+ QPushButton:hover,QPushButton:checked{background:SEL_BG;border-color:ACCENT;color:SEL_FG}
+ QPushButton#commit{background:#086e5e;color:white;border-color:#086e5e;padding:8px 18px;font-weight:bold}
+ QPushButton#commit:hover{background:#0e8774;color:white}
+ QPushButton#rate{color:RATE_FG;padding:6px}
+ QLineEdit,QComboBox{background:SURFACE;color:INK;border-radius:5px;border:1px solid BORDER;padding:7px}
+ )";
+  d.setStyleSheet(css.replace("SURFACE", dark ? "#202e39" : "#ffffff")
+                      .replace("BG", dark ? "#16222e" : "#f3f6f8")
+                      .replace("BORDER", dark ? "#394957" : "#ccd9de")
+                      .replace("HDR_BG", dark ? "#253643" : "#e4edee")
+                      .replace("HDR_FG", dark ? "#cfe0e8" : "#30525c")
+                      .replace("SEL_BG", dark ? "#17453f" : "#d2f1e9")
+                      .replace("SEL_FG", dark ? "#e7f7f2" : "#103e37")
+                      .replace("ACCENT", dark ? "#75dec5" : "#18826c")
+                      .replace("RATE_FG", dark ? "#f2c478" : "#986010")
+                      .replace("INK", dark ? "#e3edf1" : "#1c3441"));
   auto box = new QVBoxLayout(&d);
   box->setContentsMargins(18, 14, 18, 14);
   box->setSpacing(10);
@@ -96,7 +116,7 @@ bool photoManager(QWidget *parent, Book &draft) {
   auto filter = new QComboBox;
   filter->addItems({"All photos", "Similar photos", "Possible blur",
                     "Low detail", "Rejected", "Kept", "Unmarked",
-                    "4 stars and up", "No event"});
+                    "4 stars and up", "No event", "Low resolution"});
   auto search = new QLineEdit;
   search->setPlaceholderText("Find by filename or event");
   search->setClearButtonEnabled(true);
@@ -113,16 +133,17 @@ bool photoManager(QWidget *parent, Book &draft) {
   table->setSelectionBehavior(QAbstractItemView::SelectRows);
   table->setSelectionMode(QAbstractItemView::ExtendedSelection);
   table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table->setTextElideMode(Qt::ElideMiddle);
   table->setShowGrid(false);
   table->setIconSize({56, 42});
   table->verticalHeader()->hide();
   table->verticalHeader()->setDefaultSectionSize(51);
   table->horizontalHeader()->setMinimumSectionSize(65);
-  table->setColumnWidth(0, 183);
-  table->setColumnWidth(1, 77);
-  table->setColumnWidth(2, 95);
-  table->setColumnWidth(3, 146);
-  table->setColumnWidth(4, 158);
+  table->setColumnWidth(0, 225);
+  table->setColumnWidth(1, 68);
+  table->setColumnWidth(2, 88);
+  table->setColumnWidth(3, 152);
+  table->setColumnWidth(4, 135);
   table->horizontalHeader()->setStretchLastSection(true);
   split->addWidget(table);
   auto view = new QWidget;
@@ -180,11 +201,11 @@ bool photoManager(QWidget *parent, Book &draft) {
     table->item(row, 1)->setText(a.stars ? QString::number(a.stars) + " ★"
                                          : "–");
     table->item(row, 2)->setText(flag(r.proposal));
-    table->item(row, 2)->setForeground(
-        QColor(r.proposal == Pick::Reject ? "#af4530"
-               : r.proposal == Pick::Keep ? "#08745e"
-                                          : "#677984"));
-    table->item(row, 3)->setText(findings(r));
+    table->item(row, 2)->setForeground(QColor(
+        r.proposal == Pick::Reject ? (dark ? "#ff8e7a" : "#af4530")
+        : r.proposal == Pick::Keep ? (dark ? "#6fe3c4" : "#08745e")
+                                   : (dark ? "#9ab0bc" : "#677984")));
+    table->item(row, 3)->setText(findings(r, a));
     table->item(row, 4)->setText(r.event);
     for (int c = 0; c < 5; ++c)
       table->item(row, c)->setToolTip(table->item(row, c)->text());
@@ -230,11 +251,14 @@ bool photoManager(QWidget *parent, Book &draft) {
     }
     eventName->setText(r.event.isEmpty() ? QString("No event assigned")
                                          : "Event   /   " + r.event);
-    detail->setText(
+    QString note =
         r.lowDetail ? "Insufficient detail to judge sharpness. Review manually."
                     : QString("Edge strength %1   ·   %2")
                           .arg(r.sharpness, 0, 'f', 1)
-                          .arg(findings(r)));
+                          .arg(findings(r, a));
+    if (lowRes(a))
+      note += "\nLow resolution — may warn in Preflight (< 250 ppi).";
+    detail->setText(note);
   };
   auto refresh = [&] {
     int shown = 0, first = -1, rejects = 0, dupes = 0, soft = 0, kept = 0;
@@ -253,7 +277,8 @@ bool photoManager(QWidget *parent, Book &draft) {
                       r.proposal == Pick::Keep,
                       r.proposal == Pick::Unmarked,
                       a.stars >= 4,
-                      r.event.isEmpty()};
+                      r.event.isEmpty(),
+                      lowRes(a)};
       bool ok = flags[filter->currentIndex()] &&
                 (a.name + " " + r.event)
                     .contains(search->text(), Qt::CaseInsensitive);

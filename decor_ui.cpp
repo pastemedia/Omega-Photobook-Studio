@@ -1,5 +1,6 @@
 #include "decor.h"
 #include "tools_ui.h"
+#include "workspace_style.h"
 #include <QtWidgets>
 namespace {
 QStringList categories = {"Backgrounds", "Textures", "Photo masks",
@@ -50,24 +51,39 @@ bool assetGallery(QWidget *parent, Book &album, int index, QList<int> keys) {
           "Unlock this sheet to use wedding assets.");
   QDialog d(parent);
   d.setWindowTitle("Wedding design assets");
-  d.resize(QSize(1150, 720).boundedTo(d.screen()->availableGeometry().size()));
-  d.setStyleSheet(R"(
- QDialog{background:#f6f4f0;color:#253b36}
- QLabel,QCheckBox{color:#273f39}
+  d.resize(fitDialogSize(&d, {1150, 720}));
+  bool dark = studioDark(parent);
+  QString css = R"(
+ QDialog{background:BG;color:INK}
+ QLabel,QCheckBox{color:INK}
  QLabel#headline{font-size:22px;font-weight:600}
  QLabel#sub{font-size:16px;font-weight:600}
- QLabel#proof{background:#e3e2dd;border-radius:8px}
- QTabBar::tab{padding:10px 14px;color:#465852;background:transparent;border-bottom:2px solid #d9d8d2}
- QTabBar::tab:selected{color:#075648;border-bottom:3px solid #137766;font-weight:bold}
- QLineEdit,QPushButton,QComboBox,QSpinBox{background:#ffffff;border:1px solid #d7d8d2;border-radius:6px;padding:8px;color:#243831}
- QPushButton:hover{background:#eee7dd}
- QPushButton#apply{background:#106457;color:white;font-weight:bold;padding:10px 24px}
- QPushButton:disabled{background:#dddcd7;color:#757976}
- QListWidget{background:#fff;border-radius:8px;border:1px solid #deddd6;outline:0;color:#243831;padding:4px}
- QListWidget::item{border:2px solid transparent;border-radius:6px;padding:4px}
- QListWidget::item:selected{background:#e6f1ec;border-color:#247965;color:#15483d}
- QListWidget::item:hover{border-color:#bc9d72}
- )");
+ QLabel#proof{background:PROOF;border-radius:8px}
+ QTabBar::tab{padding:10px 14px;color:MUTED;background:transparent;border-bottom:2px solid BORDER}
+ QTabBar::tab:selected{color:ACCENT;border-bottom:3px solid ACCENT_LINE;font-weight:bold}
+ QLineEdit,QPushButton,QComboBox,QSpinBox{background:SURFACE;border:1px solid BORDER;border-radius:6px;padding:7px 8px;color:INK}
+ QPushButton:hover{background:HOVER;color:INK}
+ QPushButton#apply{background:#106457;color:white;border:1px solid #106457;font-weight:bold;padding:9px 22px}
+ QPushButton#apply:hover{background:#167a6a;color:white}
+ QPushButton:disabled,QPushButton#apply:disabled{background:DIS_BG;color:DIS_FG;border:1px solid BORDER}
+ QListWidget{background:SURFACE;border-radius:8px;border:1px solid BORDER;outline:0;color:INK;padding:4px}
+ QListWidget::item{background:transparent;border:2px solid transparent;border-radius:6px;padding:4px;color:INK}
+ QListWidget::item:hover{background:HOVER;border-color:#bc9d72;color:INK}
+ QListWidget::item:selected{background:SEL_BG;border-color:ACCENT_LINE;color:SEL_FG}
+ )";
+  d.setStyleSheet(css.replace("SURFACE", dark ? "#202e39" : "#ffffff")
+                      .replace("BG", dark ? "#16222e" : "#f6f4f0")
+                      .replace("PROOF", dark ? "#263643" : "#e3e2dd")
+                      .replace("BORDER", dark ? "#394957" : "#d7d8d2")
+                      .replace("HOVER", dark ? "#2a3f4e" : "#f3ede4")
+                      .replace("SEL_BG", dark ? "#17453f" : "#e6f1ec")
+                      .replace("SEL_FG", dark ? "#e7f7f2" : "#15483d")
+                      .replace("ACCENT_LINE", dark ? "#75dec5" : "#137766")
+                      .replace("ACCENT", dark ? "#75dec5" : "#075648")
+                      .replace("MUTED", dark ? "#9fb3bd" : "#465852")
+                      .replace("DIS_BG", dark ? "#22303b" : "#dddcd7")
+                      .replace("DIS_FG", dark ? "#728691" : "#757976")
+                      .replace("INK", dark ? "#e3edf1" : "#243831"));
   auto root = new QVBoxLayout(&d);
   root->setContentsMargins(22, 18, 22, 18);
   root->setSpacing(13);
@@ -149,7 +165,11 @@ bool assetGallery(QWidget *parent, Book &album, int index, QList<int> keys) {
   opacity.setRange(1, 100);
   opacity.setValue(100);
   opacity.setSuffix(" %");
-  form->addRow("Opacity", &opacity);
+  opacity.setFixedWidth(96);
+  auto opacityRow = new QHBoxLayout;
+  opacityRow->addWidget(&opacity);
+  opacityRow->addStretch();
+  form->addRow("Opacity", opacityRow);
   auto footer = new QHBoxLayout;
   root->addLayout(footer);
   QLabel counter;
@@ -193,7 +213,7 @@ bool assetGallery(QWidget *parent, Book &album, int index, QList<int> keys) {
     form->setRowVisible(&target, photo);
     form->setRowVisible(&position, role == Art::Motif);
     form->setRowVisible(palette, role != Art::Mask);
-    form->setRowVisible(&opacity, role != Art::Mask);
+    form->setRowVisible(opacityRow, role != Art::Mask);
     reset.setVisible(role != Art::Motif);
     reset.setText("Remove " + QStringList{"background", "texture", "mask",
                                           "frame", "border", "clipart"}

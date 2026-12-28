@@ -1,5 +1,21 @@
 #pragma once
 #include <QtWidgets>
+#include <functional>
+
+inline bool studioDark(const QWidget *w = nullptr) {
+  if (w && w->window() && w->window()->property("omegaDark").isValid())
+    return w->window()->property("omegaDark").toBool();
+  return QSettings("Omega", "Photobook Studio").value("dark", false).toBool();
+}
+
+inline QSize fitDialogSize(QWidget *dialog, QSize preferred) {
+  auto *screen =
+      dialog->screen() ? dialog->screen() : QGuiApplication::primaryScreen();
+  QSize avail =
+      screen ? screen->availableGeometry().size() : QSize(1280, 720);
+  QSize usable(qMax(640, avail.width() - 24), qMax(480, avail.height() - 56));
+  return preferred.boundedTo(usable);
+}
 
 inline QString studioStyle(bool dark) {
   QString css = R"(
@@ -8,11 +24,11 @@ inline QString studioStyle(bool dark) {
  QMenuBar {background:PANEL;color:INK;padding:3px}
  QMenuBar::item{padding:4px 10px}
  QMenuBar::item:selected{background:TINT;color:ACCENT;border-radius:4px}
- QToolBar{background:#172835;border:none;spacing:4px;padding:6px}
- QToolBar::separator{background:#405360;width:1px;margin:6px}
- QToolBar QToolButton{color:#f1f6f7;padding:7px;border-radius:6px}
+ QToolBar{background:#172835;border:none;spacing:2px;padding:4px 5px}
+ QToolBar::separator{background:#405360;width:1px;margin:5px 2px}
+ QToolBar QToolButton{color:#f1f6f7;padding:5px 6px;border-radius:6px}
  QToolBar QToolButton:hover,QToolBar QToolButton:checked{background:#355267}
- QLabel#brand{color:#86edd1;font-weight:800;letter-spacing:2px;padding:0 15px}
+ QLabel#brand{color:#86edd1;font-weight:800;letter-spacing:1.2px;padding:0 10px}
  QWidget#strip {background:BASE;border-bottom:1px solid LINE}
  QWidget#strip QTabBar::tab {background:BASE;color:INK;padding:9px 14px;border-right:1px solid LINE}
  QWidget#strip QTabBar::tab:selected{background:PANEL;color:ACCENT;border-bottom:3px solid ACCENT}
@@ -39,10 +55,13 @@ inline QString studioStyle(bool dark) {
  QScrollBar:vertical{background:PANEL;width:10px}
  QScrollBar::handle:vertical{background:#96aaa9;min-height:24px;border-radius:4px}
  QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0}
- QDialog{background:#f8faf9;color:#193332}
- QDialog QLabel,QDialog QCheckBox,QDialog QRadioButton{color:#193332}
- QDialog QListWidget,QDialog QLineEdit,QDialog QComboBox{background:white;color:#193332}
- QDialog QPushButton{background:#e2ece8;color:#183732}
+ QDialog{background:PANEL;color:INK}
+ QDialog QLabel,QDialog QCheckBox,QDialog QRadioButton,QDialog QGroupBox{color:INK}
+ QDialog QListWidget,QDialog QLineEdit,QDialog QComboBox,QDialog QSpinBox,QDialog QDoubleSpinBox,QDialog QTextEdit{background:BASE;color:INK;border:1px solid LINE}
+ QDialog QListWidget::item:hover{background:TINT;color:INK}
+ QDialog QPushButton{background:BASE;color:INK;border:1px solid LINE}
+ QDialog QPushButton:hover{background:TINT;color:ACCENT;border-color:ACCENT}
+ QDialog QPushButton:disabled{background:BASE;color:#83949e;border-color:LINE}
  )";
   return css.replace("PANEL", dark ? "#202e39" : "#ffffff")
       .replace("BASE", dark ? "#16222e" : "#f1f5f7")
@@ -55,37 +74,58 @@ inline QString studioStyle(bool dark) {
 inline void findCommand(QMainWindow *window) {
   QDialog dialog(window);
   dialog.setWindowTitle("Find a command");
+  dialog.resize(fitDialogSize(&dialog, {540, 380}));
   auto layout = new QVBoxLayout(&dialog);
   QLineEdit query;
   query.setPlaceholderText("Search tools, layouts and export commands");
   QListWidget matches;
-  matches.setMinimumSize(470, 340);
+  matches.setMinimumSize(460, 300);
   layout->addWidget(&query);
   layout->addWidget(&matches);
   QList<QAction *> actions;
   auto filter = [&] {
     matches.clear();
     actions.clear();
+    const QString needle = query.text().trimmed();
+    std::function<void(QMenu *, const QString &)> walk =
+        [&](QMenu *menu, const QString &prefix) {
+          if (!menu)
+            return;
+          for (auto a : menu->actions()) {
+            if (!a->isEnabled() || a->isSeparator())
+              continue;
+            QString label = a->text();
+            label.remove('&');
+            if (a->menu()) {
+              walk(a->menu(), prefix + " / " + label);
+              continue;
+            }
+            auto text = QString("%1    /    %2      %3")
+                            .arg(prefix, label, a->shortcut().toString());
+            QString haystack =
+                text + " " + a->toolTip() + " " + a->statusTip();
+            if (needle.isEmpty() ||
+                haystack.contains(needle, Qt::CaseInsensitive)) {
+              actions << a;
+              matches.addItem(text);
+            }
+          }
+        };
     for (auto menu : window->menuBar()->actions()) {
       if (!menu->menu())
         continue;
-      for (auto a : menu->menu()->actions()) {
-        if (!a->isEnabled() || a->isSeparator() || a->menu())
-          continue;
-        auto text = QString("%1    /    %2      %3")
-                        .arg(menu->text(), a->text(), a->shortcut().toString())
-                        .remove('&');
-        if (text.contains(query.text(), Qt::CaseInsensitive)) {
-          actions << a;
-          matches.addItem(text);
-        }
-      }
+      QString root = menu->text();
+      root.remove('&');
+      walk(menu->menu(), root);
     }
-    matches.setCurrentRow(0);
+    if (matches.count())
+      matches.setCurrentRow(0);
   };
   QObject::connect(&query, &QLineEdit::textChanged, &dialog, filter);
-  QObject::connect(&query, &QLineEdit::returnPressed, &dialog,
-                   &QDialog::accept);
+  QObject::connect(&query, &QLineEdit::returnPressed, &dialog, [&] {
+    if (matches.count() && matches.currentRow() >= 0)
+      dialog.accept();
+  });
   QObject::connect(&matches, &QListWidget::itemActivated, &dialog,
                    &QDialog::accept);
   for (int direction : {-1, 1}) {
@@ -98,6 +138,7 @@ inline void findCommand(QMainWindow *window) {
     });
   }
   filter();
-  if (dialog.exec() && matches.currentRow() >= 0)
+  if (dialog.exec() && matches.currentRow() >= 0 &&
+      matches.currentRow() < actions.size())
     actions[matches.currentRow()]->trigger();
 }

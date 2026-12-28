@@ -1,5 +1,6 @@
 #include "indian.h"
 #include "tools_ui.h"
+#include "workspace_style.h"
 #include <QtWidgets>
 
 namespace {
@@ -28,24 +29,38 @@ std::optional<TemplateChoice> indianGallery(QWidget *parent, const Book &album,
   QDialog d(parent);
   d.setObjectName("indianGallery");
   d.setWindowTitle("Indian wedding library");
-  d.resize(QSize(1240, 790).boundedTo(d.screen()->availableGeometry().size()));
-  d.setStyleSheet(R"(
- QDialog{background:#f5f4f1;color:#263b40}
- QLabel{color:#283940;padding:2px}
+  d.resize(fitDialogSize(&d, {1240, 790}));
+  bool dark = studioDark(parent);
+  QString css = R"(
+ QDialog{background:BG;color:INK}
+ QLabel{color:INK;padding:2px}
  QLabel#title{font-size:20px;font-weight:bold}
- QLabel#section{font-weight:bold;letter-spacing:1px;color:#5c4742;padding:4px}
- QLabel#proof{background:#e4e4e1;border-radius:8px;padding:10px}
- QListWidget{outline:none;background:#fff;border:1px solid #deddd7;border-radius:8px;padding:4px;color:#293a3e}
- QListWidget::item{border:2px solid transparent;border-radius:5px;padding:5px}
- QListWidget::item:hover{background:#f5efea}
- QListWidget::item:selected{border-color:#9d6747;color:#472e25;background:#f7ebe1}
- QLineEdit,QComboBox,QDoubleSpinBox{background:white;border:1px solid #d5d7d6;border-radius:5px;padding:7px;color:#273737}
- QPushButton{background:white;border:1px solid #d4d8d6;color:#243e39;border-radius:5px;padding:7px 10px}
- QPushButton:hover{background:#e7edea}
- QPushButton:disabled{color:#8b928e;background:#e5e6e3}
- QPushButton#start:enabled{background:#116450;color:white;font-weight:bold;padding:9px 15px}
- QCheckBox{color:#284a41}
- )");
+ QLabel#section{font-weight:bold;letter-spacing:1px;color:SEC;padding:4px}
+ QLabel#proof{background:PROOF;border-radius:8px;padding:10px}
+ QListWidget{outline:none;background:SURFACE;border:1px solid BORDER;border-radius:8px;padding:4px;color:INK}
+ QListWidget::item{background:transparent;border:2px solid transparent;border-radius:5px;padding:5px;color:INK}
+ QListWidget::item:hover{background:HOVER;color:INK}
+ QListWidget::item:selected{border-color:SEL_BORDER;color:SEL_FG;background:SEL_BG}
+ QLineEdit,QComboBox,QDoubleSpinBox{background:SURFACE;border:1px solid BORDER;border-radius:5px;padding:7px;color:INK}
+ QPushButton{background:SURFACE;border:1px solid BORDER;color:INK;border-radius:5px;padding:7px 10px}
+ QPushButton:hover{background:HOVER;color:INK}
+ QPushButton:disabled,QPushButton#start:disabled{color:DIS_FG;background:DIS_BG;border:1px solid BORDER}
+ QPushButton#start:enabled{background:#116450;color:white;border:1px solid #116450;font-weight:bold;padding:9px 15px}
+ QPushButton#start:enabled:hover{background:#177c64;color:white}
+ QCheckBox{color:INK}
+ )";
+  d.setStyleSheet(css.replace("SURFACE", dark ? "#202e39" : "#ffffff")
+                      .replace("BG", dark ? "#16222e" : "#f5f4f1")
+                      .replace("PROOF", dark ? "#263643" : "#e4e4e1")
+                      .replace("BORDER", dark ? "#394957" : "#deddd7")
+                      .replace("SEC", dark ? "#d8b499" : "#5c4742")
+                      .replace("HOVER", dark ? "#2a3f4e" : "#f5efea")
+                      .replace("SEL_BG", dark ? "#3d2f27" : "#f7ebe1")
+                      .replace("SEL_FG", dark ? "#f7e8dc" : "#472e25")
+                      .replace("SEL_BORDER", dark ? "#d89c72" : "#9d6747")
+                      .replace("DIS_BG", dark ? "#22303b" : "#e5e6e3")
+                      .replace("DIS_FG", dark ? "#728691" : "#8b928e")
+                      .replace("INK", dark ? "#e3edf1" : "#263b40"));
   auto outer = new QVBoxLayout(&d);
   outer->setContentsMargins(16, 14, 16, 14);
   outer->setSpacing(10);

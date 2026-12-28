@@ -1,4 +1,5 @@
 #include "designer.h"
+#include "workspace_style.h"
 namespace {
 QPixmap preview(const Book &b, int i, QSize size) {
   QSize fit = QSize(b.span(i), b.height).scaled(size * 2, Qt::KeepAspectRatio);
@@ -15,20 +16,36 @@ QPixmap preview(const Book &b, int i, QSize size) {
 std::optional<Book> designWedding(QWidget *parent, const Book &source,
                                   int index, bool single) {
   QDialog dialog(parent);
-  dialog.resize(1000, 680);
+  dialog.resize(fitDialogSize(&dialog, {1000, 680}));
   dialog.setWindowTitle(single ? "Wedding templates" : "Wedding auto design");
-  dialog.setStyleSheet(R"(
- QDialog { background:#faf9f5; color:#1c3933; }
- QLabel { color:#294b41; padding:4px 0; }
- QComboBox, QLineEdit, QSpinBox { color:#243d35; background:#fff; border:1px solid #ccd5cf; padding:7px 4px; border-radius:4px; }
- QCheckBox { color:#213e35; padding:6px 0; }
- QListWidget { background:#f1f1ec; border:0; padding:4px; }
- QListWidget::item { color:#243d35; border-radius:5px; padding:4px; }
- QListWidget::item:selected { color:#18362b; background:#d3e7dc; border:2px solid #236348; }
- QPushButton { background:#e4e9e5; color:#18362b; border:none; border-radius:4px; padding:9px 20px; }
- QPushButton#apply { background:#193e38;color:#ffffff; }
- QPushButton:hover { background:#c4d6cb; }
- )");
+  bool dark = studioDark(parent);
+  QString css = R"(
+ QDialog { background:BG; color:INK; }
+ QLabel { color:INK; padding:4px 0; }
+ QComboBox, QLineEdit, QSpinBox { color:INK; background:SURFACE; border:1px solid BORDER; padding:7px 4px; border-radius:4px; }
+ QCheckBox { color:INK; padding:6px 0; }
+ QListWidget { background:STRIP; border:0; padding:4px; color:INK; }
+ QListWidget::item { background:transparent; color:INK; border-radius:5px; padding:4px; }
+ QListWidget::item:hover { background:HOVER; color:INK; }
+ QListWidget::item:selected { color:SEL_FG; background:SEL_BG; border:2px solid SEL_BORDER; }
+ QPushButton { background:BTN_BG; color:INK; border:1px solid BORDER; border-radius:4px; padding:9px 20px; }
+ QPushButton#apply { background:#193e38; color:#ffffff; border:1px solid #193e38; font-weight:bold; }
+ QPushButton#apply:hover { background:#23574e; color:#ffffff; }
+ QPushButton:hover { background:HOVER; color:INK; }
+ QPushButton:disabled, QPushButton#apply:disabled { background:DIS_BG; color:DIS_FG; border:1px solid BORDER; }
+ )";
+  dialog.setStyleSheet(css.replace("SURFACE", dark ? "#202e39" : "#ffffff")
+                           .replace("BG", dark ? "#16222e" : "#faf9f5")
+                           .replace("STRIP", dark ? "#1c2a35" : "#f1f1ec")
+                           .replace("BORDER", dark ? "#394957" : "#ccd5cf")
+                           .replace("HOVER", dark ? "#2a3f4e" : "#e5ede8")
+                           .replace("BTN_BG", dark ? "#253643" : "#e4e9e5")
+                           .replace("SEL_BG", dark ? "#17453f" : "#d3e7dc")
+                           .replace("SEL_FG", dark ? "#e7f7f2" : "#18362b")
+                           .replace("SEL_BORDER", dark ? "#75dec5" : "#236348")
+                           .replace("DIS_BG", dark ? "#22303b" : "#dddcd7")
+                           .replace("DIS_FG", dark ? "#728691" : "#757976")
+                           .replace("INK", dark ? "#e3edf1" : "#1c3933"));
   QVBoxLayout main(&dialog);
   QHBoxLayout body;
   main.addLayout(&body, 1);
@@ -103,7 +120,7 @@ std::optional<Book> designWedding(QWidget *parent, const Book &source,
   body.addLayout(&right, 1);
   QLabel display;
   display.setAlignment(Qt::AlignCenter);
-  display.setStyleSheet("background:#d9dfdc;");
+  display.setStyleSheet(dark ? "background:#263643;" : "background:#d9dfdc;");
   display.setMinimumSize(280, 180);
   display.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
   right.addWidget(&display, 1);
@@ -192,10 +209,14 @@ std::optional<Book> designWedding(QWidget *parent, const Book &source,
                   : QString("%1 – %2").arg(i * 2).arg(i * 2 + 1));
           strip.addItem(item);
         }
-        result->setText(QString("%1 spreads • %2 unused\n%3 proof warnings")
-                            .arg(candidate.sheets.size() - 2)
+        int spreads = candidate.sheets.size() - 2;
+        int warnings = candidate.check().size();
+        result->setText(QString("%1 %2 • %3 unused\n%4 proof %5")
+                            .arg(spreads)
+                            .arg(spreads == 1 ? "spread" : "spreads")
                             .arg(candidate.order.size() - used.size())
-                            .arg(candidate.check().size()));
+                            .arg(warnings)
+                            .arg(warnings == 1 ? "warning" : "warnings"));
       }
       strip.setCurrentRow(
           qBound(0, old < 0 ? (single ? 0 : 1) : old, strip.count() - 1));

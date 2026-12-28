@@ -169,6 +169,18 @@ int main(int argc, char **argv) {
     book.assets[original].pick = Pick::Reject;
     require(reviewPhotos(book)[0].proposal == Pick::Reject,
             "Respect explicit decision");
+    Book heavyBlur;
+    QImage large = chart().scaled(1800, 1200, Qt::IgnoreAspectRatio,
+                                  Qt::SmoothTransformation);
+    QImage verySoft =
+        large.scaled(60, 40, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+            .scaled(large.size(), Qt::IgnoreAspectRatio,
+                    Qt::SmoothTransformation);
+    heavyBlur.add("haldi_very_soft.jpg", encode(verySoft, "JPEG"));
+    auto blurCheck = reviewPhotos(heavyBlur);
+    require(blurCheck.size() == 1 && blurCheck[0].soft &&
+                !blurCheck[0].lowDetail,
+            "Strongly blurred large photo flagged soft");
   } catch (std::exception &e) {
     qCritical() << e.what();
     return 1;

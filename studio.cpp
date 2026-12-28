@@ -98,6 +98,91 @@ static QIcon commandIcon(const QString &name) {
   p.end();
   return QIcon(icon);
 }
+static QIcon toolIcon(const QString &name) {
+  QPixmap icon(48, 48);
+  icon.fill(Qt::transparent);
+  QPainter p(&icon);
+  p.scale(2., 2.);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(
+      QPen(QColor("#d5eee4"), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  auto line = [&](qreal x, qreal y, qreal a, qreal b) {
+    p.drawLine(QPointF(x, y), QPointF(a, b));
+  };
+  if (name == "Page layouts") {
+    p.drawRoundedRect(3, 3, 18, 18, 2, 2);
+    line(12, 3, 12, 21);
+    line(3, 12, 21, 12);
+  } else if (name == "Align") {
+    line(4, 3, 4, 21);
+    p.drawRoundedRect(8, 6, 12, 4, 1, 1);
+    p.drawRoundedRect(8, 14, 8, 4, 1, 1);
+  } else if (name == "Text") {
+    line(5, 5, 19, 5);
+    line(12, 5, 12, 19);
+    line(9, 19, 15, 19);
+  } else if (name == "Shapes") {
+    p.drawEllipse(QPointF(10, 10), 6, 6);
+    p.drawRoundedRect(12, 12, 8, 8, 1.5, 1.5);
+  } else if (name == "Properties / opacity") {
+    p.drawEllipse(QPointF(12, 12), 8, 8);
+    p.setBrush(QColor("#d5eee4"));
+    p.drawChord(QRectF(4, 4, 16, 16), 90 * 16, 180 * 16);
+  } else if (name == "Grid / units") {
+    p.drawRoundedRect(3, 5, 18, 14, 1.5, 1.5);
+    line(7, 5, 7, 10);
+    line(12, 5, 12, 12);
+    line(17, 5, 17, 10);
+  } else if (name == "Grid on/off") {
+    p.drawRect(4, 4, 16, 16);
+    line(9.3, 4, 9.3, 20);
+    line(14.6, 4, 14.6, 20);
+    line(4, 9.3, 20, 9.3);
+    line(4, 14.6, 20, 14.6);
+  } else if (name == "Guides") {
+    line(8, 3, 8, 21);
+    line(16, 3, 16, 21);
+    line(3, 8, 21, 8);
+    line(3, 16, 21, 16);
+  } else if (name == "Add guide") {
+    line(4, 20, 20, 4);
+    line(17, 13, 17, 21);
+    line(13, 17, 21, 17);
+  }
+  p.end();
+  return QIcon(icon);
+}
+class ElidedLabel : public QLabel {
+  QString full;
+
+public:
+  explicit ElidedLabel(const QString &text = {}, QWidget *parent = nullptr)
+      : QLabel(parent), full(text) {
+    setMinimumWidth(0);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    setToolTip(full);
+    updateElided();
+  }
+  void setText(const QString &text) {
+    full = text;
+    setToolTip(full);
+    updateElided();
+  }
+
+protected:
+  void resizeEvent(QResizeEvent *event) override {
+    QLabel::resizeEvent(event);
+    updateElided();
+  }
+
+private:
+  void updateElided() {
+    int avail = contentsRect().width();
+    QLabel::setText(avail > 0 ? fontMetrics().elidedText(full, Qt::ElideRight,
+                                                         avail)
+                              : full);
+  }
+};
 #include "canvas.h"
 #include "spread_list.h"
 #include "workspace.h"
@@ -1007,14 +1092,19 @@ class Studio : public QMainWindow, private Document {
     form->addRow("Fill", scope);
     form->addRow("From", source);
     form->addRow("Match", mode);
+    bool dark = studioDark(this);
     auto proof = new QLabel;
     proof->setAlignment(Qt::AlignCenter);
-    proof->setStyleSheet("background:#e7ece9;border-radius:6px;padding:8px");
+    proof->setStyleSheet(
+        dark ? "background:#263643;border-radius:6px;padding:8px"
+             : "background:#e7ece9;border-radius:6px;padding:8px");
     auto previewSheets = new QComboBox;
     form->addRow("Preview", previewSheets);
     form->addRow(proof);
     auto summary = new QLabel;
-    summary->setStyleSheet("background:#e0eee9;padding:14px;border-radius:6px");
+    summary->setStyleSheet(
+        dark ? "background:#1b3834;color:#e3edf1;padding:14px;border-radius:6px"
+             : "background:#e0eee9;padding:14px;border-radius:6px");
     form->addRow(summary);
     auto note = new QLabel;
     note->setWordWrap(true);
@@ -1022,8 +1112,12 @@ class Studio : public QMainWindow, private Document {
     auto buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto fill = buttons->addButton("Fill frames", QDialogButtonBox::AcceptRole);
     fill->setStyleSheet(
-        "QPushButton{background:#20564b;color:white;padding:8px} "
-        "QPushButton:disabled{background:#cfdad5;color:#53655e}");
+        dark ? "QPushButton{background:#20564b;color:white;border:1px solid "
+               "#20564b;padding:8px} "
+               "QPushButton:disabled{background:#22303b;color:#728691;"
+               "border:1px solid #394957}"
+             : "QPushButton{background:#20564b;color:white;padding:8px} "
+               "QPushButton:disabled{background:#cfdad5;color:#53655e}");
     form->addRow(buttons);
     FillPlan plan;
     Book draft;
@@ -1352,10 +1446,7 @@ class Studio : public QMainWindow, private Document {
       book.assets[key].event = eventFromPath(path);
     return key;
   }
-  void importPhotos() {
-    auto paths = QFileDialog::getOpenFileNames(
-        this, "Import photographs", {},
-        "Photos (*.jpg *.jpeg *.png *.tif *.tiff)");
+  void importPhotoPaths(const QStringList &paths) {
     if (paths.empty())
       return;
     QProgressDialog progress("Importing photographs", "Cancel", 0, paths.size(),
@@ -1381,13 +1472,34 @@ class Studio : public QMainWindow, private Document {
     int added = next.order.size() - b.order.size();
     if (added)
       edit([&] { b = next; }, true);
-    statusBar()->showMessage(QString("%1 imported   •   %2 exact duplicates "
-                                     "skipped   •   Ctrl+Shift+B to review")
-                                 .arg(added)
-                                 .arg(duplicates),
-                             12000);
+    statusBar()->showMessage(
+        QString("%1 imported   •   %2 exact %3 skipped   •   Ctrl+Shift+B to "
+                "review")
+            .arg(added)
+            .arg(duplicates)
+            .arg(duplicates == 1 ? "duplicate" : "duplicates"),
+        12000);
     if (!failed.empty())
       QMessageBox::warning(this, "Skipped images", failed.join("\n"));
+  }
+  void importPhotos() {
+    auto paths = QFileDialog::getOpenFileNames(
+        this, "Import photographs", {},
+        "Photos (*.jpg *.jpeg *.png *.tif *.tiff)");
+    importPhotoPaths(paths);
+  }
+  void importFolder() {
+    auto dir = QFileDialog::getExistingDirectory(this, "Import photo folder");
+    if (dir.isEmpty())
+      return;
+    QStringList paths;
+    QDirIterator it(dir, {"*.jpg", "*.jpeg", "*.png", "*.tif", "*.tiff"},
+                    QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext())
+      paths << it.next();
+    std::sort(paths.begin(), paths.end());
+    require(!paths.empty(), "No supported photos found in that folder.");
+    importPhotoPaths(paths);
   }
   void showPreview(bool autoPlay = false) {
     canvas->setSwap(false);
@@ -1763,6 +1875,7 @@ public:
       resize(1440, 900);
     auto appearance = [this](bool dark) {
       canvas->dark = dark;
+      setProperty("omegaDark", dark);
       setStyleSheet(studioStyle(dark));
       canvas->update();
     };
@@ -1823,14 +1936,23 @@ public:
     auto heading = new QLabel("Photo library");
     heading->setObjectName("section");
     panel->addWidget(heading);
-    auto importButton = new QPushButton("＋   Import photos");
+    auto importButton = new QPushButton("＋ Import photos");
     importButton->setStyleSheet(
         "QPushButton "
-        "{background:#206153;color:white;border-radius:5px;padding:10px;font-"
+        "{background:#206153;color:white;border-radius:5px;padding:9px;font-"
         "weight:bold} QPushButton:hover{background:#287464}");
     connect(importButton, &QPushButton::clicked, this,
             [this] { run([&] { importPhotos(); }); });
-    panel->addWidget(importButton);
+    auto folderButton = new QPushButton("Folder…");
+    folderButton->setToolTip(
+        "Import folder and event subfolders (Ctrl+Shift+I)");
+    connect(folderButton, &QPushButton::clicked, this,
+            [this] { run([&] { importFolder(); }); });
+    auto importRow = new QHBoxLayout;
+    importRow->setSpacing(6);
+    importRow->addWidget(importButton, 1);
+    importRow->addWidget(folderButton);
+    panel->addLayout(importRow);
     auto reviewButton = new QPushButton("Review && auto cull");
     reviewButton->setToolTip("Compare similar shots, check focus, rate and "
                              "organise events   •   Ctrl+Shift+B");
@@ -1883,9 +2005,8 @@ public:
               [this, value] { run([&] { rateLibrary(value); }); });
     }
     panel->addLayout(ratings);
-    auto favorite = new QPushButton("★   Toggle favorite");
+    auto favorite = new QPushButton("★ Favourite");
     auto event = new QPushButton("Assign event…");
-    favorite->setText("★ Favourite");
     auto tags = new QHBoxLayout;
     tags->addWidget(favorite);
     tags->addWidget(event);
@@ -1948,24 +2069,19 @@ public:
     nav->setSpacing(5);
     nav->setContentsMargins(10, 4, 10, 4);
     stage->addWidget(navigation);
-    auto help =
-        new QLabel("Shift-click to add   •   Drag empty space to select");
-
-    help->setMinimumWidth(0);
-    help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto help = new ElidedLabel("Shift-click to add • Drag empty space to select");
     nav->addWidget(help, 1);
     connect(layers, &QListWidget::currentRowChanged, this, [this, help](int n) {
       int k = n < 0 ? 0 : rowKey(n);
       cropQuick->setVisible(canvas->canCrop(k));
       help->setText(
           k >= Spread::folderBase
-              ? "Edges stretch   •   Shift frees corners   •   "
-                "Ctrl+E for precise values"
+              ? "Edges stretch • Shift frees corners • Ctrl+E exact values"
           : k < 0 && sheet().elements[-1 - k].type < 3
-              ? "Double-click or F2 to type   •   Ctrl+E for typography"
+              ? "Double-click or F2 to type • Ctrl+E typography"
           : k > 0 && k < Spread::folderBase
-              ? "Double-click to crop   •   Alt+Shift-drag to swap"
-              : "Shift-click to add   •   Drag empty space to select");
+              ? "Double-click to crop • Alt+Shift-drag to swap"
+              : "Shift-click to add • Drag empty space to select");
     });
     auto cropBar = new QWidget;
     auto cropRow = new QHBoxLayout(cropBar);
@@ -2019,10 +2135,10 @@ public:
       btn->setCheckable(true);
       btn->setFocusPolicy(Qt::NoFocus);
       btn->setToolTip(hint);
-      btn->setStyleSheet("QPushButton{background:#e6ede9;padding:6px "
-                         "10px;border-radius:5px;color:#34574d} "
-                         "QPushButton:checked{background:#216151;color:white} "
-                         "QPushButton:hover{border:1px solid #70b6a2}");
+      btn->setStyleSheet("QPushButton{padding:5px 8px;border-radius:5px} "
+                         "QPushButton:checked{background:#216151;color:white;"
+                         "border-color:#216151} "
+                         "QPushButton:hover{border-color:#70b6a2}");
       *value = QSettings("Omega", "Photobook Studio").value(key, true).toBool();
       btn->setChecked(*value);
       connect(btn, &QPushButton::toggled, this,
@@ -2214,6 +2330,9 @@ public:
     action(fileMenu, "Save album as template…", [&] { saveTemplate(); });
     fileMenu->addSeparator();
     action(fileMenu, "Import photos", [&] { importPhotos(); }, "Ctrl+I", true);
+    action(fileMenu, "Import folder…", [&] { importFolder(); }, "Ctrl+Shift+I");
+    fileMenu->actions().last()->setToolTip(
+        "Import all photos from a folder and its event subfolders");
     action(
         album, "Review and auto cull…", [this] { reviewLibrary(); },
         "Ctrl+Shift+B");
@@ -2472,11 +2591,18 @@ public:
         output, "Preflight",
         [&] {
           auto warnings = b.check();
-          QMessageBox::information(this, "Proof checks",
-                                   warnings.empty()
-                                       ? "No blank sheets or low-resolution "
-                                         "frames. Press checks pending."
-                                       : warnings.join("\n"));
+          QMessageBox box(QMessageBox::Information, "Proof checks",
+                          warnings.empty()
+                              ? "No blank sheets or low-resolution frames. "
+                                "Press checks pending."
+                              : warnings.join("\n"),
+                          QMessageBox::Ok, this);
+          if (auto grid = qobject_cast<QGridLayout *>(box.layout()))
+            grid->addItem(
+                new QSpacerItem(340, 0, QSizePolicy::Minimum,
+                                QSizePolicy::Expanding),
+                grid->rowCount(), 0, 1, grid->columnCount());
+          box.exec();
         },
         "", true);
     action(
@@ -2528,6 +2654,9 @@ public:
           }
         },
         "Ctrl+Shift+W", true);
+    design->actions().last()->setToolTip(
+        "Wedding design assets — backgrounds, textures, photo masks, frames, "
+        "borders and clipart");
     auto workspace = menuBar()->addMenu("&Workspace");
     action(workspace, "Smart layouts", openIdeas, "Ctrl+R");
     auto commands = new QPushButton("Find command    Ctrl+K");
@@ -2574,21 +2703,13 @@ public:
     tools->setMovable(false);
     tools->setIconSize({18, 18});
     tools->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    auto tool = [&](QString name, QString glyph, std::function<void()> fn,
+    auto tool = [&](QString name, QString, std::function<void()> fn,
                     QString key = "") {
       action(design, name, fn, key);
       auto a = design->actions().last();
-      QPixmap pm(48, 48);
-      pm.fill(Qt::transparent);
-      QPainter p(&pm);
-      p.setPen(Qt::white);
-      QFont font("Segoe UI Symbol");
-      font.setPixelSize(36);
-      p.setFont(font);
-      p.drawText(pm.rect(), Qt::AlignCenter, glyph);
-      p.end();
-      a->setIcon(QIcon(pm));
+      a->setIcon(toolIcon(name));
       a->setIconVisibleInMenu(false);
+      a->setToolTip(key.isEmpty() ? name : name + " (" + key + ")");
       tools->addAction(a);
     };
     auto chooseLayout = [this](int tab) {
@@ -3031,6 +3152,23 @@ public:
           });
         else if (choice == QMessageBox::Discard)
           QFile::remove(path);
+      }
+    }
+    for (const auto &arg : QCoreApplication::arguments().mid(1)) {
+      if (arg.startsWith('-'))
+        continue;
+      QFileInfo info(arg);
+      if (info.exists() && info.isFile() &&
+          (arg.endsWith(".ophoto", Qt::CaseInsensitive) ||
+           arg.endsWith(".otemplate", Qt::CaseInsensitive))) {
+        const QString path = info.absoluteFilePath();
+        run([&] {
+          int i = findOpen(path);
+          if (i >= 0)
+            switchTo(i);
+          else
+            load(Book::open(path), path);
+        });
       }
     }
     if (current < 0)

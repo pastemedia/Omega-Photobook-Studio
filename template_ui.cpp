@@ -1,6 +1,7 @@
 #include "indian.h"
 #include "tools_ui.h"
 #include "workspace.h"
+#include "workspace_style.h"
 #include <QtWidgets>
 
 std::optional<TemplateChoice> templateGallery(QWidget *parent,
@@ -8,7 +9,7 @@ std::optional<TemplateChoice> templateGallery(QWidget *parent,
                                               const Book &album, int active) {
   QDialog dlg(parent);
   dlg.setWindowTitle("Template manager");
-  dlg.resize(1050, 580);
+  dlg.resize(fitDialogSize(&dlg, {1050, 580}));
   QDir dir(directory);
   QSettings catalog(dir.filePath("catalog.ini"), QSettings::IniFormat);
   auto outer = new QHBoxLayout(&dlg);
